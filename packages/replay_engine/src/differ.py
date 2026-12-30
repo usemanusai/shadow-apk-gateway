@@ -10,7 +10,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from packages.replay_engine.src.replayer import ReplayResult
+from packages.replay_engine.src.replayer import ReplayResult, _extract_keys
 
 
 @dataclass
@@ -173,6 +173,118 @@ class Differ:
 
         return report
 
+    def compare_runs(
+        self,
+        runs: list[list[ReplayResult]],
+        original_har: dict,
+    ) -> DiffReport:
+        """Compare multiple consecutive replay runs and detect value drift.
+
+        Runs the standard comparison on the most recent run and adds
+        ``value_drift`` entries for numeric fields whose value drifted more
+        than ``drift_threshold`` across three consecutive replays.
+        """
+        if not runs:
+            return DiffReport()
+
+        report = self.compare(runs[-1], original_har)
+        drift_entries = self.detect_value_drift(runs, original_har)
+        for entry in drift_entries:
+            report.diffs.append(entry)
+            report.warnings += 1
+        return report
+
+    def detect_value_drift(
+        self,
+        runs: list[list[ReplayResult]],
+        original_har: dict,
+    ) -> list[DiffEntry]:
+        """Detect numeric value drift across three consecutive replays.
+
+        For each entry, numeric fields present in the original response and in
+        all three replayed responses are compared. A field is flagged when its
+        value drifts more than ``drift_threshold`` (5%) relative to the
+        original across three consecutive runs.
+        """
+        entries = original_har.get("log", {}).get("entries", [])
+        if len(runs) < 3:
+            return []
+
+        recent_runs = runs[-3:]
+        diffs: list[DiffEntry] = []
+
+        # Index results by entry_index for each run
+        indexed_runs: list[dict[int, ReplayResult]] = []
+        for run in recent_runs:
+            indexed_runs.append({r.entry_index: r for r in run})
+
+        for entry_index, original_entry in enumerate(entries):
+            results = [run.get(entry_index) for run in indexed_runs]
+            if any(r is None for r in results):
+                continue
+
+            original_text = original_entry.get("response", {}).get("content", {}).get("text", "")
+            if not original_text:
+                continue
+            try:
+                original_json = json.loads(original_text)
+            except (json.JSONDecodeError, ValueError):
+                continue
+            if not isinstance(original_json, dict):
+                continue
+
+            replayed_jsons: list[dict] = []
+            for result in results:
+                body = result.replayed_body if result else ""
+                if not body:
+                    break
+                try:
+                    parsed = json.loads(body)
+                except (json.JSONDecodeError, ValueError):
+                    break
+                if not isinstance(parsed, dict):
+                    break
+                replayed_jsons.append(parsed)
+
+            if len(replayed_jsons) < 3:
+                continue
+
+            for key, original_value in original_json.items():
+                if isinstance(original_value, bool) or not isinstance(original_value, (int, float)):
+                    continue
+                if original_value == 0:
+                    continue
+
+                values: list[float] = []
+                for parsed in replayed_jsons:
+                    value = parsed.get(key)
+                    if isinstance(value, bool) or not isinstance(value, (int, float)):
+                        values = []
+                        break
+                    values.append(float(value))
+
+                if len(values) < 3:
+                    continue
+
+                drifts = [abs(v - original_value) / abs(original_value) for v in values]
+                if all(d > self.drift_threshold for d in drifts):
+                    diffs.append(
+                        DiffEntry(
+                            entry_index=entry_index,
+                            url=results[0].original_url if results[0] else "",
+                            severity="warning",
+                            diff_type="value_drift",
+                            message=(
+                                f"Numeric value for '{key}' drifted more than "
+                                f"{self.drift_threshold:.0%} across 3 consecutive replays"
+                            ),
+                            original_value=str(original_value),
+                            replayed_value=", ".join(str(v) for v in values),
+                        )
+                    )
+
+        return diffs
+
     def _check_schema_regression(
         self,
         entry_index: int,
@@ -180,33 +292,53 @@ class Differ:
         original_response: dict,
         result: ReplayResult,
     ) -> list[DiffEntry]:
-        """Check for missing keys in replayed response (schema regression)."""
+        """Check for missing keys in replayed response (schema regression).
+
+        Compares the recursive key paths of the original JSON response with the
+        replayed JSON body. Keys present in the original but absent from the
+        replay are flagged as a potential API change.
+        """
         diffs: list[DiffEntry] = []
 
-        # We can only check this if we have both JSON bodies
         original_text = original_response.get("content", {}).get("text", "")
-        if not original_text:
+        if not original_text or not result.replayed_body:
             return diffs
 
         try:
             original_json = json.loads(original_text)
+            replayed_json = json.loads(result.replayed_body)
         except (json.JSONDecodeError, ValueError):
             return diffs
 
-        # Check for missing top-level keys
-        if isinstance(original_json, dict):
-            original_keys = set(original_json.keys())
-            # We don't have the replayed body text here, just the similarity score
-            # Schema regression is primarily detected via body_similarity < threshold
-            pass
+        if not isinstance(original_json, (dict, list)) or not isinstance(
+            replayed_json, (dict, list)
+        ):
+            return diffs
+
+        original_keys = _extract_keys(original_json)
+        replayed_keys = _extract_keys(replayed_json)
+        missing = sorted(original_keys - replayed_keys)
+
+        for key in missing:
+            diffs.append(
+                DiffEntry(
+                    entry_index=entry_index,
+                    url=url,
+                    severity="warning",
+                    diff_type="schema_regression",
+                    message=f"Key '{key}' present in original response is missing from replay",
+                    original_value=key,
+                    replayed_value=None,
+                )
+            )
 
         return diffs
 
     def generate_summary(self, report: DiffReport) -> str:
         """Generate a human-readable summary of the diff report."""
         lines = [
-            f"Replay Diff Report",
-            f"==================",
+            "Replay Diff Report",
+            "==================",
             f"Total entries: {report.total_entries}",
             f"Successful: {report.successful_replays}",
             f"Hard failures: {report.hard_failures}",

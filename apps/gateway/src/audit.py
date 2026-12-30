@@ -71,14 +71,18 @@ class AuditLogger:
         sensitive_params: Optional[list[str]] = None,
         request_headers: Optional[dict[str, str]] = None,
         request_body: Optional[dict[str, Any]] = None,
+        correlation_id: Optional[str] = None,
     ) -> dict:
         """Log an action execution event.
 
         Sensitive parameter names are recorded but their values in the
         URL are masked with ***REDACTED***. Headers and body fields
         containing sensitive data are also masked.
+
+        ``correlation_id`` should be the same ID returned in the execution
+        result so callers can correlate audit entries with responses.
         """
-        correlation_id = str(uuid.uuid4())
+        correlation_id = correlation_id or str(uuid.uuid4())
 
         # Mask sensitive values in the URL
         masked_url = request_url
@@ -133,6 +137,9 @@ class AuditLogger:
         self,
         app_id: Optional[str] = None,
         action_id: Optional[str] = None,
+        tenant_id: Optional[str] = None,
+        correlation_id: Optional[str] = None,
+        since_ms: Optional[int] = None,
         limit: int = 100,
     ) -> list[dict]:
         """Retrieve audit log entries with optional filters."""
@@ -142,6 +149,12 @@ class AuditLogger:
             entries = [e for e in entries if e.get("app_id") == app_id]
         if action_id:
             entries = [e for e in entries if e.get("action_id") == action_id]
+        if tenant_id:
+            entries = [e for e in entries if e.get("tenant_id") == tenant_id]
+        if correlation_id:
+            entries = [e for e in entries if e.get("correlation_id") == correlation_id]
+        if since_ms is not None:
+            entries = [e for e in entries if e.get("timestamp_ms", 0) >= since_ms]
 
         return entries[-limit:]
 

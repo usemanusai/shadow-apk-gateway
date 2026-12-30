@@ -136,7 +136,7 @@ class TestAutoLoadCatalogs:
         # Trigger the startup handler manually
         import asyncio
         from apps.gateway.src.main import _auto_load_catalogs
-        asyncio.get_event_loop().run_until_complete(_auto_load_catalogs())
+        asyncio.run(_auto_load_catalogs())
 
         client = TestClient(app)
         res = client.get("/apps")
@@ -156,7 +156,7 @@ class TestAutoLoadCatalogs:
 
         import asyncio
         from apps.gateway.src.main import _auto_load_catalogs
-        asyncio.get_event_loop().run_until_complete(_auto_load_catalogs())
+        asyncio.run(_auto_load_catalogs())
 
         client = TestClient(app)
         res = client.get("/apps")
@@ -171,7 +171,7 @@ class TestAutoLoadCatalogs:
 
         import asyncio
         from apps.gateway.src.main import _auto_load_catalogs
-        asyncio.get_event_loop().run_until_complete(_auto_load_catalogs())
+        asyncio.run(_auto_load_catalogs())
 
         client = TestClient(app)
         res = client.get("/apps")
