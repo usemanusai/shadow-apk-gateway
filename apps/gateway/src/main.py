@@ -11,26 +11,25 @@ import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
+from apps.gateway.src.audit import AuditLogger
+from apps.gateway.src.auth import AuthMiddleware
+from apps.gateway.src.executor import ExecutionRequest, Executor
+from apps.gateway.src.jobs import JobError, JobManager
+from apps.gateway.src.orchestrator import Orchestrator
+from apps.gateway.src.rate_limit import RateLimiter
+from apps.gateway.src.session import SessionManager, SessionStartRequest
 from packages.core_schema.models.action_catalog import ActionCatalog
 from packages.openapi_gen.src.generator import (
     OpenAPIGenConfig,
     generate_openapi,
     generate_openapi_yaml,
 )
-from apps.gateway.src.executor import ExecutionRequest, ExecutionResult, Executor
-from apps.gateway.src.session import SessionManager, SessionStartRequest
-from apps.gateway.src.audit import AuditLogger
-from apps.gateway.src.rate_limit import RateLimiter
-from apps.gateway.src.auth import AuthMiddleware
-from apps.gateway.src.jobs import JobError, JobManager
-from apps.gateway.src.orchestrator import Orchestrator
 
 logger = logging.getLogger("shadow_apk_gateway")
 
@@ -131,7 +130,7 @@ def _load_persisted_catalogs() -> int:
     return loaded
 
 
-def load_catalog(catalog: ActionCatalog, source_path: Optional[str | Path] = None) -> None:
+def load_catalog(catalog: ActionCatalog, source_path: str | Path | None = None) -> None:
     """Load an ActionCatalog into the gateway."""
     _catalogs[catalog.app_id] = catalog
     if source_path is not None:
@@ -214,8 +213,8 @@ async def list_actions(
     app_id: str,
     confidence_min: float = 0.0,
     approved_only: bool = False,
-    risk_tag: Optional[str] = None,
-    method: Optional[str] = None,
+    risk_tag: str | None = None,
+    method: str | None = None,
 ):
     """List ActionObjects with optional filters."""
     catalog = _get_catalog(app_id)
@@ -244,9 +243,9 @@ async def get_action(app_id: str, action_id: str):
 
 
 class PatchActionRequest(BaseModel):
-    approved: Optional[bool] = None
-    approved_by: Optional[str] = None
-    notes: Optional[str] = None
+    approved: bool | None = None
+    approved_by: str | None = None
+    notes: str | None = None
 
 
 @app.patch("/apps/{app_id}/actions/{action_id}")
@@ -384,8 +383,8 @@ async def delete_session(app_id: str, session_id: str):
 @app.get("/apps/{app_id}/audit")
 async def get_audit_entries(
     app_id: str,
-    action_id: Optional[str] = None,
-    tenant_id: Optional[str] = None,
+    action_id: str | None = None,
+    tenant_id: str | None = None,
     limit: int = 100,
 ):
     """Inspect recent audit entries for an app (sensitive values masked)."""
@@ -414,12 +413,12 @@ async def diff_apps(app_id: str, other_app_id: str):
 # === Job Routes ===
 
 class JobSubmitRequest(BaseModel):
-    apk_url: Optional[str] = None
-    apk_path: Optional[str] = None
+    apk_url: str | None = None
+    apk_path: str | None = None
     skip_dynamic: bool = False
     skip_review: bool = False
-    webhook_url: Optional[str] = None
-    reference_har: Optional[str] = None
+    webhook_url: str | None = None
+    reference_har: str | None = None
 
 
 @app.post("/jobs")

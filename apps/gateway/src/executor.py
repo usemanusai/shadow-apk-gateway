@@ -10,7 +10,7 @@ import logging
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
 from urllib.parse import quote
 
 import httpx
@@ -35,7 +35,7 @@ class ExecutionRequest:
     tenant_id: str = "default"
     timeout: float = 30.0
     retries: int = 1
-    correlation_id: Optional[str] = None
+    correlation_id: str | None = None
 
 
 @dataclass
@@ -47,10 +47,10 @@ class ExecutionResult:
     headers: dict[str, str]
     body: Any
     latency_ms: int
-    error: Optional[str] = None
-    request_url: Optional[str] = None
-    request_headers: Optional[dict[str, str]] = None
-    request_body: Optional[dict[str, Any]] = None
+    error: str | None = None
+    request_url: str | None = None
+    request_headers: dict[str, str] | None = None
+    request_body: dict[str, Any] | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -83,7 +83,7 @@ class Executor:
         self.default_timeout = default_timeout
         self.max_retries = max_retries
         self.retry_backoff_seconds = retry_backoff_seconds
-        self._client: Optional[httpx.AsyncClient] = None
+        self._client: httpx.AsyncClient | None = None
 
     def _get_client(self, timeout: float) -> httpx.AsyncClient:
         """Return a lazily-created shared AsyncClient.
@@ -105,7 +105,7 @@ class Executor:
     async def execute(
         self,
         request: ExecutionRequest,
-        session: Optional[dict] = None,
+        session: dict | None = None,
     ) -> ExecutionResult:
         """Execute an action request and return the result."""
         correlation_id = request.correlation_id or str(uuid.uuid4())
@@ -138,8 +138,8 @@ class Executor:
 
         # Execute with retries
         attempts = max(request.retries, 1)
-        last_error: Optional[str] = None
-        last_status: Optional[int] = None
+        last_error: str | None = None
+        last_status: int | None = None
 
         for attempt in range(attempts):
             try:
@@ -169,7 +169,7 @@ class Executor:
                 except Exception:
                     resp_body = response.text
 
-                final_error: Optional[str] = None
+                final_error: str | None = None
                 if response.status_code in RETRYABLE_STATUS_CODES:
                     final_error = f"Upstream returned retryable status {response.status_code}"
 
@@ -214,7 +214,7 @@ class Executor:
         if delay > 0:
             await asyncio.sleep(delay)
 
-    def _validate_params(self, action: ActionObject, params: dict) -> Optional[str]:
+    def _validate_params(self, action: ActionObject, params: dict) -> str | None:
         """Validate caller-supplied params against action's param schema.
 
         Checks required presence, JSON-schema type compatibility, and rejects
@@ -260,7 +260,7 @@ class Executor:
         self,
         action: ActionObject,
         params: dict,
-        session: Optional[dict] = None,
+        session: dict | None = None,
     ) -> dict[str, str]:
         """Build request headers from action params and session."""
         headers: dict[str, str] = {}
@@ -287,7 +287,7 @@ class Executor:
                 query[param.name] = str(params[param.name])
         return query
 
-    def _build_body(self, action: ActionObject, params: dict) -> Optional[dict]:
+    def _build_body(self, action: ActionObject, params: dict) -> dict | None:
         """Build request body from body params.
 
         A single body parameter whose type is ``object`` is sent as the raw
@@ -298,10 +298,12 @@ class Executor:
         if not body_params:
             return None
 
-        if len(body_params) == 1 and body_params[0].type == "object":
-            value = params.get(body_params[0].name)
-            if isinstance(value, dict):
-                return value
+        if (
+            len(body_params) == 1
+            and body_params[0].type == "object"
+            and isinstance(params.get(body_params[0].name), dict)
+        ):
+            return params[body_params[0].name]
 
         body: dict[str, Any] = {}
         for param in body_params:
@@ -311,30 +313,26 @@ class Executor:
         return body if body else None
 
 
-def _validate_param_type(name: str, value: Any, schema: ParamSchema) -> Optional[str]:
+def _validate_param_type(name: str, value: Any, schema: ParamSchema) -> str | None:
     """Validate a single parameter value against its declared JSON type."""
     expected = (schema.type or "string").lower()
     if expected not in VALID_PARAM_TYPES:
         return None
 
-    if expected == "string":
-        if not isinstance(value, str):
-            return f"Parameter {name} must be a string"
-    elif expected == "integer":
-        if isinstance(value, bool) or not isinstance(value, int):
-            return f"Parameter {name} must be an integer"
-    elif expected == "number":
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            return f"Parameter {name} must be a number"
-    elif expected == "boolean":
-        if not isinstance(value, bool):
-            return f"Parameter {name} must be a boolean"
-    elif expected == "object":
-        if not isinstance(value, dict):
-            return f"Parameter {name} must be an object"
-    elif expected == "array":
-        if not isinstance(value, list):
-            return f"Parameter {name} must be an array"
+    if expected == "string" and not isinstance(value, str):
+        return f"Parameter {name} must be a string"
+    if expected == "integer" and (isinstance(value, bool) or not isinstance(value, int)):
+        return f"Parameter {name} must be an integer"
+    if expected == "number" and (
+        isinstance(value, bool) or not isinstance(value, (int, float))
+    ):
+        return f"Parameter {name} must be a number"
+    if expected == "boolean" and not isinstance(value, bool):
+        return f"Parameter {name} must be a boolean"
+    if expected == "object" and not isinstance(value, dict):
+        return f"Parameter {name} must be an object"
+    if expected == "array" and not isinstance(value, list):
+        return f"Parameter {name} must be an array"
 
     return None
 

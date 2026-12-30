@@ -23,7 +23,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from cryptography.fernet import Fernet, InvalidToken
 from pydantic import BaseModel, Field
@@ -100,7 +100,7 @@ class Session:
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> "Session":
+    def from_dict(cls, data: dict[str, Any]) -> Session:
         """Reconstruct a Session from persisted metadata."""
         return cls(
             session_id=str(data.get("session_id", uuid.uuid4())),
@@ -161,7 +161,7 @@ def parse_set_cookie_headers(raw: str) -> dict[str, str]:
     return cookies
 
 
-def extract_token_from_body(body: Any, depth: int = 0) -> Optional[str]:
+def extract_token_from_body(body: Any, depth: int = 0) -> str | None:
     """Recursively search a JSON response body for an auth token string.
 
     Looks for common token keys at the top level and inside nested objects
@@ -176,7 +176,7 @@ def extract_token_from_body(body: Any, depth: int = 0) -> Optional[str]:
         if isinstance(value, str) and value.strip():
             return value.strip()
 
-    for key, value in body.items():
+    for value in body.values():
         if isinstance(value, dict):
             nested = extract_token_from_body(value, depth + 1)
             if nested:
@@ -201,9 +201,9 @@ class SessionManager:
     def __init__(
         self,
         ttl_seconds: int = 3600,
-        encryption_key: Optional[bytes] = None,
+        encryption_key: bytes | None = None,
         rotation_threshold: int = 100,
-        store_path: Optional[str | Path] = None,
+        store_path: str | Path | None = None,
     ):
         self.ttl_seconds = ttl_seconds
         self.rotation_threshold = rotation_threshold
@@ -213,7 +213,7 @@ class SessionManager:
 
         env_store = os.environ.get("GATEWAY_SESSION_STORE", "")
         resolved_store = store_path or (env_store if env_store else None)
-        self.store_path: Optional[Path] = Path(resolved_store) if resolved_store else None
+        self.store_path: Path | None = Path(resolved_store) if resolved_store else None
         if self.store_path is not None:
             self._load_store()
 
@@ -271,8 +271,8 @@ class SessionManager:
         app_id: str,
         tenant_id: str,
         credentials: dict[str, str],
-        catalog: Optional[ActionCatalog] = None,
-        executor: Optional[Any] = None,
+        catalog: ActionCatalog | None = None,
+        executor: Any | None = None,
     ) -> Session:
         """Start a new session, optionally running a login action.
 
@@ -349,7 +349,7 @@ class SessionManager:
         self._save_store()
         return session
 
-    def get_session(self, app_id: str, tenant_id: str) -> Optional[dict]:
+    def get_session(self, app_id: str, tenant_id: str) -> dict | None:
         """Retrieve active session auth data.
 
         Returns a dict with Authorization header and cookies, or None.
@@ -372,7 +372,7 @@ class SessionManager:
 
         return result
 
-    def get_session_by_id(self, app_id: str, session_id: str) -> Optional[Session]:
+    def get_session_by_id(self, app_id: str, session_id: str) -> Session | None:
         """Look up a session by its public session_id."""
         for session in self._sessions.values():
             if session.app_id == app_id and session.session_id == session_id:
@@ -381,7 +381,7 @@ class SessionManager:
                 return session
         return None
 
-    def list_sessions(self, app_id: Optional[str] = None) -> list[dict[str, Any]]:
+    def list_sessions(self, app_id: str | None = None) -> list[dict[str, Any]]:
         """List active (non-expired) sessions, optionally filtered by app."""
         now = time.time()
         result: list[dict[str, Any]] = []
@@ -475,7 +475,7 @@ class SessionManager:
         if to_delete:
             self._save_store()
 
-    def _decrypt_credentials(self, app_id: str, tenant_id: str) -> Optional[dict]:
+    def _decrypt_credentials(self, app_id: str, tenant_id: str) -> dict | None:
         """Retrieve and decrypt stored credentials."""
         key = f"{app_id}:{tenant_id}"
         encrypted = self._encrypted_credentials.get(key)

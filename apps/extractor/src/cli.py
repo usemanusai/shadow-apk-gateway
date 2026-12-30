@@ -25,7 +25,9 @@ def cli():
 
 @cli.command()
 @click.option("--apk", type=click.Path(exists=True), help="Path to APK file")
-@click.option("--smali-dir", type=click.Path(exists=True), help="Path to pre-decompiled smali directory")
+@click.option(
+    "--smali-dir", type=click.Path(exists=True), help="Path to pre-decompiled smali directory"
+)
 @click.option("--out", type=click.Path(), required=True, help="Output directory for results")
 @click.option("--apktool-path", default="apktool", help="Path to apktool binary")
 @click.option("--force", is_flag=True, help="Force re-decompilation if output exists")
@@ -96,20 +98,20 @@ def analyze(
     click.echo(f"\n✅ Results saved: {findings_out}")
 
     # Summary
-    click.echo(f"\n📊 Summary:")
+    click.echo("\n📊 Summary:")
     click.echo(f"  Package: {manifest.package_name}")
     click.echo(f"  Findings: {len(findings)}")
-    methods = set(f.method for f in findings if f.method)
+    methods = {f.method for f in findings if f.method}
     click.echo(f"  HTTP Methods: {', '.join(sorted(methods)) if methods else 'none detected'}")
-    urls = set(f.url_path for f in findings if f.url_path)
+    urls = {f.url_path for f in findings if f.url_path}
     click.echo(f"  Unique URLs: {len(urls)}")
 
     # Next steps guidance
-    click.echo(f"\n📌 Next steps:")
-    click.echo(f"  • Load results into the gateway:")
+    click.echo("\n📌 Next steps:")
+    click.echo("  • Load results into the gateway:")
     click.echo(f"      export GATEWAY_CATALOGS_DIR={out}")
-    click.echo(f"      uvicorn apps.gateway.src.main:app --host 0.0.0.0 --port 8080")
-    click.echo(f"  • Review findings with the Review CLI:")
+    click.echo("      uvicorn apps.gateway.src.main:app --host 0.0.0.0 --port 8080")
+    click.echo("  • Review findings with the Review CLI:")
     click.echo(f"      python -m apps.gateway.src.review_cli list-actions {findings_out}")
 
 

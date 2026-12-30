@@ -6,19 +6,19 @@ Tests the complete static analysis pipeline:
 
 import json
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
 
-import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from apps.extractor.src.ingest import ingest_from_decompiled
 from apps.extractor.src.parsers import run_all_parsers
 from packages.core_schema.models.action_catalog import ActionCatalog
-from packages.core_schema.models.action_object import ActionObject
-from packages.openapi_gen.src.generator import generate_openapi, generate_openapi_json, OpenAPIGenConfig
+from packages.openapi_gen.src.generator import (
+    OpenAPIGenConfig,
+    generate_openapi,
+    generate_openapi_json,
+)
 from packages.trace_model.src.merger import merge
-
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Fixture paths
@@ -251,7 +251,7 @@ class TestE2EGatewayIntegration:
     @pytest.fixture
     def loaded_gateway(self):
         """Load the synthetic catalog into the gateway and return a test client."""
-        from apps.gateway.src.main import app, _catalogs, load_catalog
+        from apps.gateway.src.main import _catalogs, app, load_catalog
 
         manifest = ingest_from_decompiled(str(FIXTURE_DIR))
         findings = run_all_parsers(manifest)

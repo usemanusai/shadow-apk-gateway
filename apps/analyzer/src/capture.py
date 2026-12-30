@@ -6,10 +6,10 @@ constructs TraceRecord objects, and stores them.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import time
 import uuid
-from typing import Any, Optional
 
 from packages.core_schema.models.trace_record import TraceRecord
 
@@ -25,13 +25,13 @@ class CaptureSession:
     and converts them to TraceRecord instances.
     """
 
-    def __init__(self, app_id: str, session_id: Optional[str] = None):
+    def __init__(self, app_id: str, session_id: str | None = None):
         self.app_id = app_id
         self.session_id = session_id or str(uuid.uuid4())
         self.records: list[TraceRecord] = []
         self._raw_events: list[dict] = []
 
-    def on_frida_message(self, message: dict, data: Optional[bytes] = None) -> None:
+    def on_frida_message(self, message: dict, data: bytes | None = None) -> None:
         """Handle a message from a Frida script.
 
         This is the callback passed to frida_runner.run_script(on_message=...).
@@ -59,7 +59,7 @@ class CaptureSession:
 
         Useful for testing without a live emulator.
         """
-        with open(events_file, "r") as f:
+        with open(events_file) as f:
             events = json.load(f)
 
         for event in events:
@@ -107,10 +107,8 @@ class CaptureSession:
         if body_text:
             if isinstance(body_text, str):
                 request_body_raw = body_text.encode("utf-8", errors="replace")
-                try:
+                with contextlib.suppress(json.JSONDecodeError, ValueError):
                     request_body_parsed = json.loads(body_text)
-                except (json.JSONDecodeError, ValueError):
-                    pass
             elif isinstance(body_text, bytes):
                 request_body_raw = body_text
 
@@ -132,13 +130,10 @@ class CaptureSession:
         response_body_raw = None
         response_body_parsed = None
         resp_text = payload.get("responseBodyText") or payload.get("responseBody")
-        if resp_text:
-            if isinstance(resp_text, str):
-                response_body_raw = resp_text.encode("utf-8", errors="replace")
-                try:
-                    response_body_parsed = json.loads(resp_text)
-                except (json.JSONDecodeError, ValueError):
-                    pass
+        if resp_text and isinstance(resp_text, str):
+            response_body_raw = resp_text.encode("utf-8", errors="replace")
+            with contextlib.suppress(json.JSONDecodeError, ValueError):
+                response_body_parsed = json.loads(resp_text)
 
         response_time_ms = payload.get("responseTimeMs") or payload.get("duration")
         if response_time_ms is not None:
@@ -165,10 +160,7 @@ class CaptureSession:
         pinning_bypassed = payload.get("pinningBypassed", False)
 
         timestamp_ms = payload.get("timestampMs") or payload.get("timestamp")
-        if timestamp_ms is None:
-            timestamp_ms = int(time.time() * 1000)
-        else:
-            timestamp_ms = int(timestamp_ms)
+        timestamp_ms = int(time.time() * 1000) if timestamp_ms is None else int(timestamp_ms)
 
         return TraceRecord(
             trace_id=str(uuid.uuid4()),

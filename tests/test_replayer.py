@@ -1,20 +1,18 @@
 """Tests for the Replay Engine — Replayer and Differ."""
 
-import json
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
 import httpx
 import pytest
 
+from packages.replay_engine.src.differ import Differ, DiffReport
 from packages.replay_engine.src.replayer import (
-    Replayer,
     ReplayConfig,
+    Replayer,
     ReplayResult,
-    _jaccard_keys,
     _extract_keys,
+    _jaccard_keys,
 )
-from packages.replay_engine.src.differ import Differ, DiffEntry, DiffReport
-
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Replayer Tests

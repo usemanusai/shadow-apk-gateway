@@ -20,7 +20,7 @@ def setup_mock_catalog():
         version_name="2.0",
         version_code=2,
     )
-    
+
     action1 = ActionObject(
         action_id="act-uuid-1",
         source="merged",
@@ -35,7 +35,7 @@ def setup_mock_catalog():
         auth_requirements=[AuthType.NONE],
         confidence_score=0.9,
     )
-    
+
     action2 = ActionObject(
         action_id="act-uuid-2",
         source="dynamic",
@@ -51,9 +51,9 @@ def setup_mock_catalog():
         confidence_score=0.6,
         approved=True,
     )
-    
+
     catalog.actions = [action1, action2]
-    
+
     load_catalog(catalog)
     yield
     # Cleanup state
@@ -84,7 +84,7 @@ def test_list_actions_filters(gateway_client: TestClient):
     assert res.status_code == 200
     assert len(res.json()) == 1
     assert res.json()[0]["action_id"] == "act-uuid-2"
-    
+
     # Confidence filter
     res = gateway_client.get("/apps/test_api_app/actions?confidence_min=0.8")
     assert res.status_code == 200
@@ -123,7 +123,6 @@ class TestAutoLoadCatalogs:
                 }
             ],
         }
-        import json
         (directory / "catalog.json").write_text(json.dumps(catalog))
 
     def test_autoload_catalogs_from_dir(self, tmp_path, monkeypatch):
@@ -135,6 +134,7 @@ class TestAutoLoadCatalogs:
 
         # Trigger the startup handler manually
         import asyncio
+
         from apps.gateway.src.main import _auto_load_catalogs
         asyncio.run(_auto_load_catalogs())
 
@@ -155,6 +155,7 @@ class TestAutoLoadCatalogs:
         _catalogs.clear()
 
         import asyncio
+
         from apps.gateway.src.main import _auto_load_catalogs
         asyncio.run(_auto_load_catalogs())
 
@@ -170,6 +171,7 @@ class TestAutoLoadCatalogs:
         _catalogs.clear()
 
         import asyncio
+
         from apps.gateway.src.main import _auto_load_catalogs
         asyncio.run(_auto_load_catalogs())
 

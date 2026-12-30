@@ -11,14 +11,13 @@ HARDENING (audit fix):
 
 from __future__ import annotations
 
-import json
-import os
+import contextlib
 import re
 import subprocess
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Optional
 
 
 class FridaError(Exception):
@@ -65,7 +64,7 @@ class ObfuscationMapping:
     reverse_method_map: dict[tuple[str, str], tuple[str, str]] = field(default_factory=dict)
 
 
-MessageHandler = Callable[[dict, Optional[bytes]], None]
+MessageHandler = Callable[[dict, bytes | None], None]
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -89,14 +88,14 @@ def parse_mapping_file(path: str | Path) -> ObfuscationMapping:
     so Frida scripts can reference classes by their pre-obfuscation names.
     """
     mapping = ObfuscationMapping()
-    current_original_class: Optional[str] = None
-    current_obfuscated_class: Optional[str] = None
+    current_original_class: str | None = None
+    current_obfuscated_class: str | None = None
 
     path = Path(path)
     if not path.exists():
         raise FridaError(f"Mapping file not found: {path}")
 
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, encoding="utf-8") as f:
         for line in f:
             line = line.rstrip("\n")
 
@@ -148,7 +147,7 @@ class FridaRunner:
 
     def __init__(
         self,
-        config: Optional[FridaConfig] = None,
+        config: FridaConfig | None = None,
         serial: str = "emulator-5554",
     ):
         self.config = config or FridaConfig()
@@ -156,7 +155,7 @@ class FridaRunner:
         self._session = None
         self._scripts: list = []
         self._message_handlers: list[MessageHandler] = []
-        self._mapping: Optional[ObfuscationMapping] = None
+        self._mapping: ObfuscationMapping | None = None
 
         # Load mapping file if configured
         if self.config.mapping_file and Path(self.config.mapping_file).exists():
@@ -172,7 +171,7 @@ class FridaRunner:
         return "adb"
 
     @property
-    def mapping(self) -> Optional[ObfuscationMapping]:
+    def mapping(self) -> ObfuscationMapping | None:
         """Return the loaded obfuscation mapping, if any."""
         return self._mapping
 
@@ -217,7 +216,7 @@ class FridaRunner:
                 return self._mapping.reverse_method_map[key]
         return (self.deobfuscate_class(obfuscated_class), obfuscated_method)
 
-    def push_server(self, local_server_path: Optional[str] = None) -> None:
+    def push_server(self, local_server_path: str | None = None) -> None:
         """Push Frida server binary to the device."""
         if local_server_path is None:
             local_server_path = self._download_server()
@@ -273,22 +272,22 @@ class FridaRunner:
             raise FridaError(
                 "frida Python package not installed. "
                 "Install with: pip install frida frida-tools"
-            )
+            ) from None
 
         device = frida.get_usb_device(timeout=self.config.connect_timeout)
         try:
             self._session = device.attach(package_name)
         except frida.ProcessNotFoundError:
-            raise FridaError(f"Process not found: {package_name}")
+            raise FridaError(f"Process not found: {package_name}") from None
         except frida.TransportError as e:
-            raise FridaError(f"Transport error: {e}")
+            raise FridaError(f"Transport error: {e}") from e
 
     def spawn_and_attach(self, package_name: str) -> None:
         """Spawn app and attach Frida to the new process."""
         try:
             import frida
         except ImportError:
-            raise FridaError("frida Python package not installed.")
+            raise FridaError("frida Python package not installed.") from None
 
         device = frida.get_usb_device(timeout=self.config.connect_timeout)
         pid = device.spawn([package_name])
@@ -298,7 +297,7 @@ class FridaRunner:
     def run_script(
         self,
         script_path: str | Path,
-        on_message: Optional[MessageHandler] = None,
+        on_message: MessageHandler | None = None,
     ) -> None:
         """Load and run a Frida script.
 
@@ -340,7 +339,7 @@ class FridaRunner:
     def run_script_source(
         self,
         source: str,
-        on_message: Optional[MessageHandler] = None,
+        on_message: MessageHandler | None = None,
     ) -> None:
         """Run a Frida script from source code string."""
         if self._session is None:
@@ -362,8 +361,8 @@ class FridaRunner:
 
     def run_all_scripts(
         self,
-        scripts_dir: Optional[str | Path] = None,
-        on_message: Optional[MessageHandler] = None,
+        scripts_dir: str | Path | None = None,
+        on_message: MessageHandler | None = None,
     ) -> int:
         """Load and run all .js files from the scripts directory.
 
@@ -390,19 +389,15 @@ class FridaRunner:
     def stop(self) -> None:
         """Unload all scripts and detach from the process."""
         for script in self._scripts:
-            try:
+            with contextlib.suppress(Exception):
                 script.unload()
-            except Exception:
-                pass
 
         self._scripts.clear()
         self._message_handlers.clear()
 
         if self._session:
-            try:
+            with contextlib.suppress(Exception):
                 self._session.detach()
-            except Exception:
-                pass
             self._session = None
 
     def _resolve_placeholders(self, source: str) -> str:
@@ -427,7 +422,7 @@ class FridaRunner:
         """Wrap a message handler to deobfuscate class names in payloads."""
         mapping = self._mapping
 
-        def wrapped(message: dict, data: Optional[bytes] = None) -> None:
+        def wrapped(message: dict, data: bytes | None = None) -> None:
             if mapping and message.get("type") == "send":
                 payload = message.get("payload")
                 if isinstance(payload, dict):
@@ -470,7 +465,7 @@ class FridaRunner:
                 check=False,
             )
         except FileNotFoundError:
-            raise FridaError(f"adb not found at: {self.adb_path}")
+            raise FridaError(f"adb not found at: {self.adb_path}") from None
 
         if result.returncode != 0:
             raise FridaError(f"adb command failed: {' '.join(cmd)}\n{result.stderr}")

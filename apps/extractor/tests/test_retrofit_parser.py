@@ -6,8 +6,8 @@ from pathlib import Path
 # Add repo root to path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from packages.core_schema.models.ingest_manifest import IngestManifest
 from apps.extractor.src.parsers.retrofit import parse_retrofit
+from packages.core_schema.models.ingest_manifest import IngestManifest
 
 
 def _make_manifest(fixture_name: str) -> IngestManifest:

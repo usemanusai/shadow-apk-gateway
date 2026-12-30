@@ -27,7 +27,7 @@ def _catalog() -> ActionCatalog:
                 version_name="1.0.0",
                 version_code=1,
                 method="POST" if i % 2 else "GET",
-                url_template=f"/api/v1/items/{{item_id}}" if i % 2 else f"/api/v1/items/{i}",
+                url_template="/api/v1/items/{item_id}" if i % 2 else f"/api/v1/items/{i}",
                 base_url="https://api.example.com",
                 params=[
                     ParamSchema(name="item_id", location="path", required=True, type="string"),

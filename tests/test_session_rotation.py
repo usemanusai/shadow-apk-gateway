@@ -1,6 +1,5 @@
 """Tests for session credential rotation, cookie parsing, and persistence."""
 
-import json
 
 import pytest
 from cryptography.fernet import Fernet

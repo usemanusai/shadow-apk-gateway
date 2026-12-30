@@ -18,7 +18,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 from urllib.parse import parse_qsl, urlparse
 
 import httpx
@@ -50,7 +50,7 @@ class ReplayResult:
     status_match: bool
     body_similarity: float  # 0.0 to 1.0
     latency_ms: int
-    error: Optional[str] = None
+    error: str | None = None
     replayed_body: str = ""
 
     @property
@@ -66,11 +66,11 @@ class Replayer:
     Records a ReplayResult for each entry.
     """
 
-    def __init__(self, config: Optional[ReplayConfig] = None, executor: Optional[Any] = None):
+    def __init__(self, config: ReplayConfig | None = None, executor: Any | None = None):
         self.config = config or ReplayConfig()
         self.executor = executor
         self.results: list[ReplayResult] = []
-        self._gateway_actions: Optional[list[dict]] = None
+        self._gateway_actions: list[dict] | None = None
 
     async def replay_har(self, har_data: dict) -> list[ReplayResult]:
         """Replay all entries in a HAR document."""
@@ -78,7 +78,7 @@ class Replayer:
         self.results = []
         self._gateway_actions = None
 
-        previous_start: Optional[datetime] = None
+        previous_start: datetime | None = None
 
         for i, entry in enumerate(entries):
             # Respect original timing using startedDateTime offsets when present
@@ -96,7 +96,7 @@ class Replayer:
 
         return self.results
 
-    def _compute_delay(self, entry: dict, previous_start: Optional[datetime]) -> float:
+    def _compute_delay(self, entry: dict, previous_start: datetime | None) -> float:
         """Compute the delay before replaying an entry.
 
         Uses the delta between consecutive ``startedDateTime`` values when
@@ -236,14 +236,14 @@ class Replayer:
         url: str,
         original_status: int,
         original_body: str,
-    ) -> Optional[ReplayResult]:
+    ) -> ReplayResult | None:
         """Replay an entry through the gateway executor.
 
         Returns None when no matching action exists in the gateway catalog so
         the caller can fall back to a direct replay.
         """
-        from packages.core_schema.models.action_object import ActionObject
         from apps.gateway.src.executor import ExecutionRequest
+        from packages.core_schema.models.action_object import ActionObject
 
         actions = await self._get_gateway_actions()
         if not actions:
@@ -251,7 +251,7 @@ class Replayer:
 
         parsed = urlparse(url)
         normalized = normalize_url(parsed.path)
-        match: Optional[dict] = None
+        match: dict | None = None
         for candidate in actions:
             if candidate.get("method", "").upper() != method.upper():
                 continue
@@ -333,7 +333,7 @@ class Replayer:
         return min_len / max_len if max_len > 0 else 1.0
 
 
-def _parse_started_datetime(entry: dict) -> Optional[datetime]:
+def _parse_started_datetime(entry: dict) -> datetime | None:
     """Parse a HAR entry's ``startedDateTime`` (ISO-8601) into a datetime."""
     raw = entry.get("startedDateTime")
     if not raw or not isinstance(raw, str):
@@ -357,7 +357,7 @@ def _extract_params(action: Any, parsed_url: Any) -> dict[str, Any]:
     template_segments = [s for s in action.url_template.split("/") if s]
     path_segments = [s for s in parsed_url.path.split("/") if s]
     if len(template_segments) == len(path_segments):
-        for template_seg, path_seg in zip(template_segments, path_segments):
+        for template_seg, path_seg in zip(template_segments, path_segments, strict=True):
             if template_seg.startswith("{") and template_seg.endswith("}"):
                 name = template_seg[1:-1]
                 params[name] = path_seg

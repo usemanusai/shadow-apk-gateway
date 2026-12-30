@@ -12,7 +12,6 @@ from __future__ import annotations
 import threading
 import time
 from collections import defaultdict
-from typing import Optional
 
 from fastapi import HTTPException
 
@@ -40,12 +39,12 @@ class RateLimiter:
         self._buckets: dict[str, list[float]] = defaultdict(list)
         self._lock = threading.Lock()
 
-    def _bucket_key(self, app_id: str, action_id: str, tenant_id: Optional[str] = None) -> str:
+    def _bucket_key(self, app_id: str, action_id: str, tenant_id: str | None = None) -> str:
         if self.per_tenant and tenant_id:
             return f"{app_id}:{action_id}:{tenant_id}"
         return f"{app_id}:{action_id}"
 
-    def check(self, app_id: str, action_id: str, tenant_id: Optional[str] = None) -> None:
+    def check(self, app_id: str, action_id: str, tenant_id: str | None = None) -> None:
         """Check rate limit. Raises HTTPException(429) if exceeded.
 
         The 429 response includes a ``Retry-After`` header telling the caller
@@ -71,7 +70,7 @@ class RateLimiter:
             recent.append(now)
             self._buckets[key] = recent
 
-    def remaining(self, app_id: str, action_id: str, tenant_id: Optional[str] = None) -> int:
+    def remaining(self, app_id: str, action_id: str, tenant_id: str | None = None) -> int:
         """Return how many requests remain in the current window."""
         key = self._bucket_key(app_id, action_id, tenant_id)
         cutoff = time.time() - self.window_seconds
@@ -79,7 +78,7 @@ class RateLimiter:
             recent = [t for t in self._buckets.get(key, []) if t > cutoff]
             return max(0, self.max_requests - len(recent))
 
-    def reset(self, app_id: Optional[str] = None) -> None:
+    def reset(self, app_id: str | None = None) -> None:
         """Reset rate limit counters."""
         with self._lock:
             if app_id:

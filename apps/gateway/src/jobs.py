@@ -12,7 +12,7 @@ import logging
 import os
 import uuid
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 from urllib.parse import urlparse
 
 import httpx
@@ -41,8 +41,8 @@ class JobManager:
 
     def __init__(
         self,
-        orchestrator: Optional[Orchestrator] = None,
-        data_dir: Optional[str | Path] = None,
+        orchestrator: Orchestrator | None = None,
+        data_dir: str | Path | None = None,
         max_concurrent_jobs: int = 2,
     ):
         resolved_data_dir = data_dir or os.environ.get("GATEWAY_DATA_DIR", "./data")
@@ -58,12 +58,12 @@ class JobManager:
 
     async def submit(
         self,
-        apk_path: Optional[str] = None,
-        apk_url: Optional[str] = None,
+        apk_path: str | None = None,
+        apk_url: str | None = None,
         skip_dynamic: bool = False,
         skip_review: bool = False,
-        webhook_url: Optional[str] = None,
-        reference_har: Optional[str] = None,
+        webhook_url: str | None = None,
+        reference_har: str | None = None,
     ) -> PipelineJob:
         """Validate and enqueue an APK analysis job.
 
@@ -101,7 +101,7 @@ class JobManager:
         job: PipelineJob,
         skip_dynamic: bool,
         skip_review: bool,
-        reference_har: Optional[str],
+        reference_har: str | None,
     ) -> None:
         """Execute the pipeline for a queued job under the concurrency limit."""
         async with self._semaphore:
@@ -130,19 +130,21 @@ class JobManager:
         target = self.downloads_dir / f"{uuid.uuid4()}.apk"
 
         try:
-            async with httpx.AsyncClient(timeout=120.0, follow_redirects=True) as client:
-                async with client.stream("GET", apk_url) as response:
-                    if response.status_code != 200:
-                        raise JobError(
-                            f"APK download failed with status {response.status_code}"
-                        )
-                    total = 0
-                    with open(target, "wb") as f:
-                        async for chunk in response.aiter_bytes():
-                            total += len(chunk)
-                            if total > MAX_APK_DOWNLOAD_BYTES:
-                                raise JobError("APK download exceeds maximum allowed size")
-                            f.write(chunk)
+            async with (
+                httpx.AsyncClient(timeout=120.0, follow_redirects=True) as client,
+                client.stream("GET", apk_url) as response,
+            ):
+                if response.status_code != 200:
+                    raise JobError(
+                        f"APK download failed with status {response.status_code}"
+                    )
+                total = 0
+                with open(target, "wb") as f:
+                    async for chunk in response.aiter_bytes():
+                        total += len(chunk)
+                        if total > MAX_APK_DOWNLOAD_BYTES:
+                            raise JobError("APK download exceeds maximum allowed size")
+                        f.write(chunk)
         except JobError:
             target.unlink(missing_ok=True)
             raise
@@ -152,7 +154,7 @@ class JobManager:
 
         return target
 
-    def get(self, job_id: str) -> Optional[PipelineJob]:
+    def get(self, job_id: str) -> PipelineJob | None:
         """Return a job by ID, or None if unknown."""
         return self.orchestrator.get_job(job_id)
 

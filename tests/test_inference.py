@@ -1,16 +1,15 @@
 """Tests for the inference engine — risk tags, auth, pagination, idempotency."""
 
-import pytest
 
+from packages.core_schema.models.action_object import AuthType, ParamSchema
+from packages.core_schema.models.raw_finding import RawStaticFinding
+from packages.core_schema.models.trace_record import TraceRecord
 from packages.trace_model.src.inference import (
     infer_auth_requirements,
     infer_idempotency,
     infer_pagination,
     infer_risk_tags,
 )
-from packages.core_schema.models.action_object import AuthType, ParamSchema
-from packages.core_schema.models.raw_finding import RawStaticFinding
-from packages.core_schema.models.trace_record import TraceRecord
 
 
 def _make_trace(**kwargs) -> TraceRecord:

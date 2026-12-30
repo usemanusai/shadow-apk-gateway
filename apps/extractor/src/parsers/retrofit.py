@@ -10,9 +10,9 @@ import re
 import uuid
 from pathlib import Path
 
+from apps.extractor.src.parsers import register_parser
 from packages.core_schema.models.ingest_manifest import IngestManifest
 from packages.core_schema.models.raw_finding import ParameterFinding, RawStaticFinding
-from apps.extractor.src.parsers import register_parser
 
 # Retrofit HTTP method annotations in smali
 RETROFIT_HTTP_ANNOTATIONS = {

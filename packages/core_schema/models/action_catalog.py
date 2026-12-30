@@ -6,8 +6,6 @@ This is the primary input to the OpenAPI generator and the gateway.
 
 from __future__ import annotations
 
-from typing import Optional
-
 from pydantic import BaseModel, ConfigDict, Field
 
 from packages.core_schema.models.action_object import ActionObject
@@ -25,7 +23,7 @@ class ActionCatalog(BaseModel):
     version_code: int
 
     # Analysis metadata
-    analysis_timestamp: Optional[str] = None
+    analysis_timestamp: str | None = None
     static_finding_count: int = 0
     trace_record_count: int = 0
 
@@ -49,7 +47,7 @@ class ActionCatalog(BaseModel):
     def actions_needing_review(self) -> int:
         return sum(1 for a in self.actions if a.confidence_score < 0.40)
 
-    def get_action(self, action_id: str) -> Optional[ActionObject]:
+    def get_action(self, action_id: str) -> ActionObject | None:
         """Look up an action by its ID."""
         for action in self.actions:
             if action.action_id == action_id:

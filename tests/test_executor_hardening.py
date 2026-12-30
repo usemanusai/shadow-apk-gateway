@@ -5,7 +5,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 
-from apps.gateway.src.executor import Executor, ExecutionRequest
+from apps.gateway.src.executor import ExecutionRequest, Executor
 from packages.core_schema.models.action_object import ActionObject, AuthType, ParamSchema
 
 

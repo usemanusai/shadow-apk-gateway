@@ -1,6 +1,5 @@
 """Tests for the confidence scorer."""
 
-import pytest
 from packages.trace_model.src.scorer import compute_confidence_score, score_label
 
 

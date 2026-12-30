@@ -6,8 +6,7 @@ Produces valid HAR (HTTP Archive) documents for replay and inspection.
 from __future__ import annotations
 
 import json
-from datetime import datetime, timezone
-from typing import Optional
+from datetime import UTC, datetime
 from urllib.parse import parse_qs, urlparse
 
 from packages.core_schema.models.trace_record import TraceRecord
@@ -139,7 +138,7 @@ def _record_to_har_entry(record: TraceRecord) -> dict:
 
     # Build entry
     start_time = datetime.fromtimestamp(
-        record.timestamp_ms / 1000, tz=timezone.utc
+        record.timestamp_ms / 1000, tz=UTC
     ).isoformat()
 
     entry: dict = {
@@ -174,7 +173,7 @@ def _extract_pages(records: list[TraceRecord]) -> list[dict]:
             activities.add(r.ui_activity)
             pages.append({
                 "startedDateTime": datetime.fromtimestamp(
-                    r.timestamp_ms / 1000, tz=timezone.utc
+                    r.timestamp_ms / 1000, tz=UTC
                 ).isoformat(),
                 "id": r.ui_activity,
                 "title": r.ui_activity,
@@ -183,7 +182,7 @@ def _extract_pages(records: list[TraceRecord]) -> list[dict]:
     return pages
 
 
-def _get_post_data(request: dict) -> Optional[str]:
+def _get_post_data(request: dict) -> str | None:
     """Extract POST data from a HAR request."""
     post_data = request.get("postData")
     if post_data:
@@ -191,7 +190,7 @@ def _get_post_data(request: dict) -> Optional[str]:
     return None
 
 
-def _status_text(status: Optional[int]) -> str:
+def _status_text(status: int | None) -> str:
     """Map HTTP status code to text."""
     status_map = {
         200: "OK", 201: "Created", 204: "No Content",

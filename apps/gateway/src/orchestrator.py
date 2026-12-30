@@ -13,16 +13,18 @@ Orchestrates the complete APK analysis pipeline:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
 import shutil
 import time
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import StrEnum
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Optional
+from typing import Any
 
 import httpx
 
@@ -35,7 +37,7 @@ DEFAULT_EXPORT_MIN_CONFIDENCE = 0.40
 AUTO_APPROVE_CONFIDENCE = 0.75
 
 
-class PipelineStage(str, Enum):
+class PipelineStage(StrEnum):
     """Pipeline execution stages."""
 
     QUEUED = "queued"
@@ -60,15 +62,15 @@ class PipelineJob:
     app_id: str = ""
     stage: PipelineStage = PipelineStage.QUEUED
     progress: float = 0.0
-    started_at: Optional[float] = None
-    completed_at: Optional[float] = None
-    error: Optional[str] = None
+    started_at: float | None = None
+    completed_at: float | None = None
+    error: str | None = None
     output_dir: str = ""
-    catalog_path: Optional[str] = None
-    openapi_path: Optional[str] = None
-    har_path: Optional[str] = None
-    replay_report_path: Optional[str] = None
-    webhook_url: Optional[str] = None
+    catalog_path: str | None = None
+    openapi_path: str | None = None
+    har_path: str | None = None
+    replay_report_path: str | None = None
+    webhook_url: str | None = None
     actions_discovered: int = 0
 
     @property
@@ -96,7 +98,7 @@ class PipelineJob:
         }
 
     @classmethod
-    def from_dict(cls, data: dict) -> "PipelineJob":
+    def from_dict(cls, data: dict) -> PipelineJob:
         """Reconstruct a PipelineJob from its persisted JSON representation."""
         stage_value = data.get("stage", PipelineStage.QUEUED.value)
         try:
@@ -141,9 +143,9 @@ class Orchestrator:
     def __init__(
         self,
         output_base_dir: str = "./output",
-        on_catalog_ready: Optional[CatalogCallback] = None,
-        webhook_url: Optional[str] = None,
-        dynamic_runner: Optional[Callable[[PipelineJob, dict], Awaitable[list[dict]]]] = None,
+        on_catalog_ready: CatalogCallback | None = None,
+        webhook_url: str | None = None,
+        dynamic_runner: Callable[[PipelineJob, dict], Awaitable[list[dict]]] | None = None,
     ):
         self.output_base_dir = Path(output_base_dir)
         self.jobs: dict[str, PipelineJob] = {}
@@ -254,9 +256,9 @@ class Orchestrator:
         apk_path: str,
         skip_dynamic: bool = False,
         skip_review: bool = False,
-        webhook_url: Optional[str] = None,
-        reference_har: Optional[str] = None,
-        job: Optional[PipelineJob] = None,
+        webhook_url: str | None = None,
+        reference_har: str | None = None,
+        job: PipelineJob | None = None,
     ) -> PipelineJob:
         """Execute the full analysis pipeline for an APK.
 
@@ -462,14 +464,10 @@ class Orchestrator:
             logger.warning("[%s] Dynamic analysis failed: %s", job.job_id, exc)
             return []
         finally:
-            try:
+            with contextlib.suppress(Exception):
                 frida.stop()
-            except Exception:
-                pass
-            try:
+            with contextlib.suppress(Exception):
                 emulator.stop_avd()
-            except Exception:
-                pass
 
     async def _merge(
         self,
@@ -479,9 +477,9 @@ class Orchestrator:
         trace_records: list[dict],
     ) -> dict:
         """Merge static and dynamic findings into ActionCatalog."""
-        from packages.trace_model.src.merger import merge
         from packages.core_schema.models.raw_finding import RawStaticFinding
         from packages.core_schema.models.trace_record import TraceRecord
+        from packages.trace_model.src.merger import merge
 
         static = [RawStaticFinding.model_validate(f) for f in static_findings]
         traces = [TraceRecord.model_validate(t) for t in trace_records]
@@ -513,8 +511,8 @@ class Orchestrator:
 
     async def _generate_spec(self, job: PipelineJob, catalog: dict) -> None:
         """Generate OpenAPI specification (approved + confidence >= 0.40)."""
-        from packages.openapi_gen.src.generator import generate_openapi_json, OpenAPIGenConfig
         from packages.core_schema.models.action_catalog import ActionCatalog
+        from packages.openapi_gen.src.generator import OpenAPIGenConfig, generate_openapi_json
 
         catalog_obj = ActionCatalog.model_validate(catalog)
         config = OpenAPIGenConfig(
@@ -547,7 +545,7 @@ class Orchestrator:
     async def _run_replay(self, job: PipelineJob, catalog: dict, reference_har: str) -> None:
         """Replay a reference HAR through the gateway and store the diff report."""
         from packages.replay_engine.src.differ import Differ
-        from packages.replay_engine.src.replayer import Replayer, ReplayConfig
+        from packages.replay_engine.src.replayer import ReplayConfig, Replayer
 
         replayer = Replayer(ReplayConfig(respect_timing=False))
         results = await replayer.replay_har_file(reference_har)
@@ -563,7 +561,7 @@ class Orchestrator:
     # Job accessors
     # ------------------------------------------------------------------
 
-    def get_job(self, job_id: str) -> Optional[PipelineJob]:
+    def get_job(self, job_id: str) -> PipelineJob | None:
         """Get job status."""
         return self.jobs.get(job_id)
 

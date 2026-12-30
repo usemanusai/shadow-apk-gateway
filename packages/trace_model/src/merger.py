@@ -10,25 +10,23 @@ import math
 import re
 import uuid
 from collections import defaultdict
-from typing import Optional
 from urllib.parse import urlparse
 
 from packages.core_schema.models.action_catalog import ActionCatalog
 from packages.core_schema.models.action_object import (
     ActionObject,
-    AuthType,
     EvidenceRef,
     ParamSchema,
 )
 from packages.core_schema.models.raw_finding import RawStaticFinding
 from packages.core_schema.models.trace_record import TraceRecord
-from packages.trace_model.src.scorer import compute_confidence_score
 from packages.trace_model.src.inference import (
     infer_auth_requirements,
-    infer_risk_tags,
-    infer_pagination,
     infer_idempotency,
+    infer_pagination,
+    infer_risk_tags,
 )
+from packages.trace_model.src.scorer import compute_confidence_score
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # URL Normalization Patterns — Multi-Tier Classification
@@ -84,7 +82,7 @@ def _shannon_entropy(s: str) -> float:
     return entropy
 
 
-def _classify_segment(segment: str) -> Optional[str]:
+def _classify_segment(segment: str) -> str | None:
     """Classify a URL path segment into a template variable type.
 
     Returns the template variable name (e.g., "{uuid}", "{id}", "{hash}", "{token}")
@@ -209,7 +207,7 @@ def merge(
     # Step 2: Build ActionObjects from clusters
     actions: list[ActionObject] = []
 
-    for cluster_key, cluster in clusters.items():
+    for cluster in clusters.values():
         action = _build_action_from_cluster(
             cluster, package_name, version_name, version_code, app_id
         )
@@ -301,7 +299,7 @@ def _build_action_from_cluster(
     version_name: str,
     version_code: int,
     app_id: str,
-) -> Optional[ActionObject]:
+) -> ActionObject | None:
     """Build an ActionObject from a merged cluster."""
     action_id = generate_action_id(package_name, cluster.method, cluster.normalized_url)
 

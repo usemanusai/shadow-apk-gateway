@@ -7,9 +7,8 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
-from typing import Optional
 
-from pydantic import BaseModel, ConfigDict, Field, computed_field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class ComponentInfo(BaseModel):
@@ -39,9 +38,9 @@ class IngestManifest(BaseModel):
     version_code: int = Field(default=0, description="Integer version code from the manifest")
 
     # SDK targets
-    min_sdk: Optional[int] = None
-    target_sdk: Optional[int] = None
-    compile_sdk: Optional[int] = None
+    min_sdk: int | None = None
+    target_sdk: int | None = None
+    compile_sdk: int | None = None
 
     # Permissions
     permissions: list[str] = Field(default_factory=list)
@@ -55,7 +54,7 @@ class IngestManifest(BaseModel):
     smali_dirs: list[str] = Field(default_factory=list, description="Paths to smali directories")
     asset_dirs: list[str] = Field(default_factory=list, description="Paths to asset directories")
     res_dirs: list[str] = Field(default_factory=list, description="Paths to res directories")
-    manifest_path: Optional[str] = Field(
+    manifest_path: str | None = Field(
         default=None, description="Path to AndroidManifest.xml"
     )
     lib_dirs: list[str] = Field(

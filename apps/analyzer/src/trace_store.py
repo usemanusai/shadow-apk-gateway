@@ -6,11 +6,11 @@ Provides Python API; internal SQL is an implementation detail.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sqlite3
 import zlib
 from pathlib import Path
-from typing import Optional
 
 from packages.core_schema.models.trace_record import TraceRecord
 
@@ -55,11 +55,9 @@ class TraceStore:
             "PRAGMA foreign_keys=ON",
         ]
         for pragma in pragmas:
-            try:
+            # Some pragmas may not be supported on all SQLite versions
+            with contextlib.suppress(sqlite3.OperationalError):
                 self._conn.execute(pragma)
-            except sqlite3.OperationalError:
-                # Some pragmas may not be supported on all SQLite versions
-                pass
 
     def _init_schema(self) -> None:
         """Create tables and indexes."""
@@ -123,7 +121,7 @@ class TraceStore:
         """)
         self._conn.commit()
 
-    def create_session(self, session_id: str, app_id: str, metadata: Optional[dict] = None) -> None:
+    def create_session(self, session_id: str, app_id: str, metadata: dict | None = None) -> None:
         """Register a new capture session."""
         self._conn.execute(
             "INSERT OR REPLACE INTO sessions (session_id, app_id, metadata) VALUES (?, ?, ?)",
@@ -247,17 +245,22 @@ class TraceStore:
                         response_time_ms, ui_activity, ui_fragment, ui_event_type, ui_element_id,
                         call_stack, invoking_class, invoking_method,
                         tls_intercepted, pinning_bypassed
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
                     (
                         record.trace_id, record.session_id, record.app_id, record.timestamp_ms,
                         record.method, record.url,
                         json.dumps(record.request_headers),
                         req_body,
-                        json.dumps(record.request_body_parsed) if record.request_body_parsed else None,
+                        json.dumps(record.request_body_parsed)
+                        if record.request_body_parsed
+                        else None,
                         record.response_status,
                         json.dumps(record.response_headers) if record.response_headers else None,
                         resp_body,
-                        json.dumps(record.response_body_parsed) if record.response_body_parsed else None,
+                        json.dumps(record.response_body_parsed)
+                        if record.response_body_parsed
+                        else None,
                         record.response_time_ms,
                         record.ui_activity, record.ui_fragment,
                         record.ui_event_type, record.ui_element_id,
@@ -290,7 +293,7 @@ class TraceStore:
             self._conn.execute("ROLLBACK")
             raise
 
-    def get_trace(self, trace_id: str) -> Optional[TraceRecord]:
+    def get_trace(self, trace_id: str) -> TraceRecord | None:
         """Retrieve a single TraceRecord by ID."""
         row = self._conn.execute(
             "SELECT * FROM traces WHERE trace_id = ?", (trace_id,)
@@ -326,11 +329,11 @@ class TraceStore:
         self,
         session_id: str,
         timestamp_ms: int,
-        activity: Optional[str] = None,
-        event_type: Optional[str] = None,
-        element_id: Optional[str] = None,
-        element_text: Optional[str] = None,
-        metadata: Optional[dict] = None,
+        activity: str | None = None,
+        event_type: str | None = None,
+        element_id: str | None = None,
+        element_text: str | None = None,
+        metadata: dict | None = None,
     ) -> None:
         """Store a UI event for later correlation with traces."""
         self._conn.execute(
@@ -409,11 +412,17 @@ class TraceStore:
             url=row["url"],
             request_headers=json.loads(row["request_headers"]) if row["request_headers"] else {},
             request_body_raw=req_body_raw,
-            request_body_parsed=json.loads(row["request_body_parsed"]) if row["request_body_parsed"] else None,
+            request_body_parsed=(
+                json.loads(row["request_body_parsed"]) if row["request_body_parsed"] else None
+            ),
             response_status=row["response_status"],
-            response_headers=json.loads(row["response_headers"]) if row["response_headers"] else None,
+            response_headers=(
+                json.loads(row["response_headers"]) if row["response_headers"] else None
+            ),
             response_body_raw=resp_body_raw,
-            response_body_parsed=json.loads(row["response_body_parsed"]) if row["response_body_parsed"] else None,
+            response_body_parsed=(
+                json.loads(row["response_body_parsed"]) if row["response_body_parsed"] else None
+            ),
             response_time_ms=row["response_time_ms"],
             ui_activity=row["ui_activity"],
             ui_fragment=row["ui_fragment"],

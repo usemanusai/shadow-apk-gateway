@@ -6,7 +6,7 @@ Frida hooks populate all mandatory fields; optional fields are filled by post-pr
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_serializer
 
@@ -32,29 +32,29 @@ class TraceRecord(BaseModel):
     method: str
     url: str = Field(description="Full URL as observed")
     request_headers: dict[str, str] = Field(default_factory=dict)
-    request_body_raw: Optional[bytes] = None
-    request_body_parsed: Optional[dict] = None
+    request_body_raw: bytes | None = None
+    request_body_parsed: dict | None = None
 
     # Response
-    response_status: Optional[int] = None
-    response_headers: Optional[dict[str, str]] = None
-    response_body_raw: Optional[bytes] = None
-    response_body_parsed: Optional[dict] = None
-    response_time_ms: Optional[int] = None
+    response_status: int | None = None
+    response_headers: dict[str, str] | None = None
+    response_body_raw: bytes | None = None
+    response_body_parsed: dict | None = None
+    response_time_ms: int | None = None
 
     # UI context captured at the moment of the request
-    ui_activity: Optional[str] = None
-    ui_fragment: Optional[str] = None
-    ui_event_type: Optional[str] = Field(
+    ui_activity: str | None = None
+    ui_fragment: str | None = None
+    ui_event_type: str | None = Field(
         default=None,
         description='"click", "scroll", "system", "background"',
     )
-    ui_element_id: Optional[str] = None
+    ui_element_id: str | None = None
 
     # Code context from Frida stack trace
     call_stack: list[str] = Field(default_factory=list)
-    invoking_class: Optional[str] = None
-    invoking_method: Optional[str] = None
+    invoking_class: str | None = None
+    invoking_method: str | None = None
 
     # TLS status
     tls_intercepted: bool = False
@@ -62,7 +62,7 @@ class TraceRecord(BaseModel):
 
     @field_serializer("request_body_raw", "response_body_raw", when_used="json")
     @classmethod
-    def _serialize_bytes_to_hex(cls, value: Optional[bytes], _info: Any) -> Optional[str]:
+    def _serialize_bytes_to_hex(cls, value: bytes | None, _info: Any) -> str | None:
         """Serialize bytes fields to hex strings for JSON output."""
         if value is None:
             return None

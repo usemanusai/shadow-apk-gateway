@@ -1,7 +1,7 @@
 """Tests for the Capture module and TraceStore."""
 
 import json
-import pytest
+
 from apps.analyzer.src.capture import CaptureSession
 from apps.analyzer.src.trace_store import TraceStore
 

@@ -9,9 +9,9 @@ import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from apps.extractor.src.parsers import register_parser
 from packages.core_schema.models.ingest_manifest import IngestManifest
 from packages.core_schema.models.raw_finding import RawStaticFinding
-from apps.extractor.src.parsers import register_parser
 
 ANDROID_NS = "http://schemas.android.com/apk/res/android"
 VIEW_ACTION = "android.intent.action.VIEW"

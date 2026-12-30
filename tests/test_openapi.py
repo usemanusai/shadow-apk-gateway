@@ -1,11 +1,9 @@
 """Tests for OpenAPI spec generation."""
 
-import json
-import pytest
 
 from packages.core_schema.models.action_catalog import ActionCatalog
 from packages.core_schema.models.action_object import ActionObject, AuthType, ParamSchema
-from packages.openapi_gen.src.generator import generate_openapi, OpenAPIGenConfig
+from packages.openapi_gen.src.generator import OpenAPIGenConfig, generate_openapi
 
 
 def _make_test_catalog() -> ActionCatalog:

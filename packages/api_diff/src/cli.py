@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
-from typing import Optional
 
 import click
 
@@ -44,7 +43,7 @@ def main(
     old_catalog: str,
     new_catalog: str,
     output_format: str,
-    out: Optional[str],
+    out: str | None,
     fail_on_breaking: bool,
 ) -> None:
     """Diff two ActionCatalog files and report API surface changes."""

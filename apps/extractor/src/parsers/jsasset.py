@@ -10,9 +10,9 @@ import re
 import uuid
 from pathlib import Path
 
-from packages.core_schema.models.ingest_manifest import IngestManifest
-from packages.core_schema.models.raw_finding import ParameterFinding, RawStaticFinding
 from apps.extractor.src.parsers import register_parser
+from packages.core_schema.models.ingest_manifest import IngestManifest
+from packages.core_schema.models.raw_finding import RawStaticFinding
 
 # JavaScript HTTP patterns
 FETCH_PATTERN = re.compile(r"""fetch\s*\(\s*['"`]([^'"`]+)['"`]""")

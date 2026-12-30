@@ -10,13 +10,13 @@ from __future__ import annotations
 import json
 import sys
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 import click
 from rich.console import Console
 from rich.panel import Panel
-from rich.table import Table
 from rich.prompt import Prompt
+from rich.table import Table
 
 from packages.core_schema.models.action_catalog import ActionCatalog
 from packages.core_schema.models.action_object import ActionObject
@@ -45,7 +45,7 @@ def cli():
 @click.option("--risk-tag", default=None, help="Filter by risk tag")
 @click.option("--unapproved", is_flag=True, help="Show only unapproved actions")
 def list_actions(
-    catalog_path: str, confidence_min: float, risk_tag: Optional[str], unapproved: bool
+    catalog_path: str, confidence_min: float, risk_tag: str | None, unapproved: bool
 ):
     """List all discovered actions in the catalog."""
     catalog = _load_catalog(catalog_path)
@@ -163,7 +163,7 @@ def review(
     catalog_path: str,
     reviewer: str,
     confidence_min: float,
-    decisions_file: Optional[str],
+    decisions_file: str | None,
     non_interactive: bool,
 ):
     """Review unapproved actions (interactive or non-interactive via decisions file)."""
@@ -282,9 +282,11 @@ def approve(catalog_path: str, action_ids: tuple, confidence_min: float, reviewe
             continue
 
         should_approve = False
-        if action_ids and action.action_id in action_ids:
-            should_approve = True
-        elif not action_ids and action.confidence_score >= confidence_min:
+        if (
+            action_ids and action.action_id in action_ids
+        ) or (
+            not action_ids and action.confidence_score >= confidence_min
+        ):
             should_approve = True
 
         if should_approve:
@@ -341,7 +343,7 @@ def _save_catalog(catalog: ActionCatalog, path: str) -> None:
         json.dump(catalog.model_dump(mode="json"), f, indent=2)
 
 
-def _find_action(catalog: ActionCatalog, action_id: str) -> Optional[ActionObject]:
+def _find_action(catalog: ActionCatalog, action_id: str) -> ActionObject | None:
     """Find an action by exact or prefix match."""
     for a in catalog.actions:
         if a.action_id == action_id or a.action_id.startswith(action_id):
@@ -593,14 +595,11 @@ def _export_curl(
     default="openapi",
     help="Export format",
 )
-def export(catalog_path: str, out_dir: Optional[str], include_unapproved: bool, export_format: str):
+def export(catalog_path: str, out_dir: str | None, include_unapproved: bool, export_format: str):
     """Export OpenAPI 3.1, Postman v2.1, and/or curl script from a catalog."""
     catalog = _load_catalog(catalog_path)
 
-    if out_dir is None:
-        out_dir_path = Path(catalog_path).parent
-    else:
-        out_dir_path = Path(out_dir)
+    out_dir_path = Path(catalog_path).parent if out_dir is None else Path(out_dir)
 
     exported: list[Path] = []
 
@@ -635,7 +634,7 @@ def diff(
     old_catalog: str,
     new_catalog: str,
     output_format: str,
-    out: Optional[str],
+    out: str | None,
     fail_on_breaking: bool,
 ):
     """Diff two catalogs and report API surface changes (M9)."""

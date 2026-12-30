@@ -1,7 +1,6 @@
 """Tests for HAR export/import functionality."""
 
 import json
-import pytest
 
 from apps.analyzer.src.har_export import export_har, export_har_json, import_har
 from packages.core_schema.models.trace_record import TraceRecord

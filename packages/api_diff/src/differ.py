@@ -195,7 +195,6 @@ def _match_actions(
     new_by_id = {a.action_id: a for a in new_catalog.actions}
 
     # Fallback: match unmatched actions by method + url_template
-    old_by_sig = {f"{a.method}:{a.url_template}": a for a in old_catalog.actions}
     new_by_sig = {f"{a.method}:{a.url_template}": a for a in new_catalog.actions}
 
     matched_old: dict[str, ActionObject] = {}

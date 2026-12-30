@@ -11,12 +11,10 @@ from __future__ import annotations
 
 import hmac
 import os
-from typing import Optional
 
 from fastapi import Request
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
-
 
 # Paths excluded from authentication
 AUTH_EXEMPT_PATHS = frozenset({
@@ -41,7 +39,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
     Exempt paths (health checks, docs) are always allowed.
     """
 
-    def __init__(self, app, api_key: Optional[str] = None):
+    def __init__(self, app, api_key: str | None = None):
         super().__init__(app)
         self.api_key = api_key or os.environ.get("GATEWAY_API_KEY", "")
 
@@ -60,7 +58,12 @@ class AuthMiddleware(BaseHTTPMiddleware):
             if not provided_key:
                 return JSONResponse(
                     status_code=401,
-                    content={"detail": "Missing API key — provide X-Gateway-Key header or api_key query parameter"},
+                    content={
+                        "detail": (
+                            "Missing API key — provide X-Gateway-Key header "
+                            "or api_key query parameter"
+                        )
+                    },
                 )
 
             # HMAC-SHA256 constant-time comparison — prevents timing attacks

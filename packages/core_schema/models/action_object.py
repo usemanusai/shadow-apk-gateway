@@ -6,13 +6,13 @@ Downstream code must never accept a raw endpoint string.
 
 from __future__ import annotations
 
-from enum import Enum
-from typing import Literal, Optional
+from enum import StrEnum
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 
-class AuthType(str, Enum):
+class AuthType(StrEnum):
     """Authentication mechanisms an endpoint may require."""
 
     NONE = "none"
@@ -33,8 +33,8 @@ class ParamSchema(BaseModel):
     location: Literal["path", "query", "header", "body", "cookie"]
     required: bool
     type: str = Field(description="JSON schema type: string, number, boolean, object, array")
-    example: Optional[str] = None
-    description: Optional[str] = None
+    example: str | None = None
+    description: str | None = None
     sensitive: bool = Field(
         default=False,
         description="True for tokens, passwords, device IDs — masked in audit logs",
@@ -47,11 +47,11 @@ class EvidenceRef(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     source_type: Literal["smali", "har", "pcap", "jsasset", "frida_trace"]
-    file_path: Optional[str] = None
-    line_number: Optional[int] = None
-    timestamp_ms: Optional[int] = None
-    ui_activity: Optional[str] = None
-    ui_event: Optional[str] = None
+    file_path: str | None = None
+    line_number: int | None = None
+    timestamp_ms: int | None = None
+    ui_activity: str | None = None
+    ui_event: str | None = None
 
 
 class ActionObject(BaseModel):
@@ -97,14 +97,14 @@ class ActionObject(BaseModel):
     )
 
     # Behavioral metadata
-    is_idempotent: Optional[bool] = None
-    is_paginated: Optional[bool] = None
-    pagination_pattern: Optional[str] = Field(
+    is_idempotent: bool | None = None
+    is_paginated: bool | None = None
+    pagination_pattern: str | None = Field(
         default=None,
         description='"cursor", "offset", "page"',
     )
 
     # Review workflow
     approved: bool = False
-    approved_by: Optional[str] = None
-    notes: Optional[str] = None
+    approved_by: str | None = None
+    notes: str | None = None

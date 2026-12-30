@@ -19,7 +19,6 @@ import json
 import sys
 import tempfile
 from pathlib import Path
-from typing import Optional
 from urllib.parse import urlparse
 
 import httpx
@@ -51,7 +50,7 @@ def _download_apk(url: str, dest_dir: Path) -> Path:
 def _write_summary(
     out_dir: Path,
     job_dict: dict,
-    diff_dict: Optional[dict],
+    diff_dict: dict | None,
     exported: list[Path],
 ) -> Path:
     """Write a Markdown summary of the CI analysis run."""
@@ -98,7 +97,7 @@ async def _run(args: argparse.Namespace) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     apk_path = args.apk
-    temp_dir: Optional[tempfile.TemporaryDirectory] = None
+    temp_dir: tempfile.TemporaryDirectory | None = None
     try:
         if apk_path.startswith("http://") or apk_path.startswith("https://"):
             temp_dir = tempfile.TemporaryDirectory()
@@ -129,7 +128,7 @@ async def _run(args: argparse.Namespace) -> int:
         exported.append(_export_postman(catalog, out_dir))
         exported.append(_export_curl(catalog, out_dir))
 
-        diff_dict: Optional[dict] = None
+        diff_dict: dict | None = None
         breaking = False
         if args.baseline:
             baseline = _load_catalog(args.baseline)

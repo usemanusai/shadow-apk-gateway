@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import Any, Optional
 
 from packages.replay_engine.src.replayer import ReplayResult, _extract_keys
 
@@ -22,8 +21,8 @@ class DiffEntry:
     severity: str  # "hard_failure", "warning", "info"
     diff_type: str  # "status_mismatch", "body_drift", "schema_regression", "value_drift"
     message: str
-    original_value: Optional[str] = None
-    replayed_value: Optional[str] = None
+    original_value: str | None = None
+    replayed_value: str | None = None
 
 
 @dataclass

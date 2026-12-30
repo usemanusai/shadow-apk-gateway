@@ -14,8 +14,7 @@ import re
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Optional
-
+from typing import Any
 
 REDACTED = "***REDACTED***"
 
@@ -55,7 +54,7 @@ class AuditLogger:
     All sensitive parameter values, headers, and body fields are masked.
     """
 
-    def __init__(self, log_path: Optional[str | Path] = None):
+    def __init__(self, log_path: str | Path | None = None):
         self.log_path = Path(log_path) if log_path else None
         self._entries: list[dict] = []  # In-memory for testing
 
@@ -67,11 +66,11 @@ class AuditLogger:
         request_url: str,
         response_status: int,
         latency_ms: int,
-        error: Optional[str] = None,
-        sensitive_params: Optional[list[str]] = None,
-        request_headers: Optional[dict[str, str]] = None,
-        request_body: Optional[dict[str, Any]] = None,
-        correlation_id: Optional[str] = None,
+        error: str | None = None,
+        sensitive_params: list[str] | None = None,
+        request_headers: dict[str, str] | None = None,
+        request_body: dict[str, Any] | None = None,
+        correlation_id: str | None = None,
     ) -> dict:
         """Log an action execution event.
 
@@ -95,12 +94,12 @@ class AuditLogger:
                 )
 
         # Mask sensitive headers
-        masked_headers: Optional[dict[str, str]] = None
+        masked_headers: dict[str, str] | None = None
         if request_headers:
             masked_headers = _mask_headers(request_headers)
 
         # Mask sensitive body fields
-        masked_body: Optional[dict[str, Any]] = None
+        masked_body: dict[str, Any] | None = None
         if request_body:
             masked_body = _mask_body(request_body)
 
@@ -135,11 +134,11 @@ class AuditLogger:
 
     def get_entries(
         self,
-        app_id: Optional[str] = None,
-        action_id: Optional[str] = None,
-        tenant_id: Optional[str] = None,
-        correlation_id: Optional[str] = None,
-        since_ms: Optional[int] = None,
+        app_id: str | None = None,
+        action_id: str | None = None,
+        tenant_id: str | None = None,
+        correlation_id: str | None = None,
+        since_ms: int | None = None,
         limit: int = 100,
     ) -> list[dict]:
         """Retrieve audit log entries with optional filters."""
