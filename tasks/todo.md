@@ -77,3 +77,154 @@ flowchart TB
 - **Existing Code Reused (95% Rule):** Extended `main.py`, `executor.py`, `session.py`, `orchestrator.py`, `rate_limit.py`, `audit.py`, `review_cli.py`, `replayer.py`, `differ.py`, and the existing test suite; no duplicate infrastructure was created.
 - **Verification:** `python -m pytest tests/ -q` → 328 passed, 1 warning (pytest 9.2.0, Python 3.14.7). `pytest-asyncio` 1.5.0 installed locally to run the async tests; `test_gateway_main.py` updated to `asyncio.run(...)` for Python 3.14 event-loop compatibility.
 - **Known limitation:** Dynamic analysis (emulator + Frida) requires `adb`, the Android emulator binary, and KVM; on hosts without them the pipeline logs a warning and continues with static analysis only.
+
+---
+
+## Section 2: apk2skill Integration Plan — AI-Chat App-to-SKILL Compiler, MCP Server & OpenAI-Compatible Runtime (Created: 2026-12-31)
+
+- [x] 2.1 Phase 0 — Contracts & scaffolding: `packages/core_schema/models/ui_taxonomy.py` (17 `ElementRole`s, 8 `AppState`s, `UIFramework`, `SelectorType`, `SelectorCandidate`, `WaitProfile`), `ui_candidate.py`, `ui_snapshot.py`, `skill_spec.py` (`SkillSpec.to_markdown` / `from_markdown` with YAML frontmatter + `# block: selectors|states|wait_profile|workflows`), `pyproject.toml` extras (`uichat`, `vision`) + `apk2skill` console script, fixtures + round-trip tests.
+- [x] 2.2 Phase 1 — Ingestion & fingerprinting: `apps/extractor/src/container.py` (`.apk/.apks/.xapk/.apkm`/split dir → base + splits), `apps/extractor/src/fingerprint.py` (launcher activity from `ComponentInfo.intent_filters`, UI framework from `lib/`/`assets/`/smali), `IngestManifest` extensions (`launcher_activity`, `ui_framework`, `container_type`, `split_apk_paths`), `EmulatorManager.install_apks` (`install-multiple`).
+- [x] 2.3 Phase 2 — Static UI lexicon: `apps/extractor/src/ui_lexicon.py` (weighted regexes per role, obfuscated-ID penalty) and `apps/extractor/src/ui_static.py` (`run_ui_static_analysis(manifest) -> StaticCandidates` over `strings.xml`, `public.xml`, `res/layout/*.xml`, smali `testTag`/`contentDescription`, JS assets).
+- [x] 2.4 Phase 3 — Dynamic prober, diff engine, vision fallback, compiler: `apps/analyzer/src/ui_device.py` (`UIDevice` + `Uiautomator2Device` + `AdbDevice` + `FakeDevice`), `ui_diff.py` (pure XML snapshot diff + role promotion), `ui_prober.py` (Probes 1–6, snapshots, `DynamicFindings`, auth pause), `vision_fallback.py` (Set-of-Mark + optional litellm), `apps/gateway/src/skill_compiler.py` (`compile_skill`, `write_skill`, `verify_skill`).
+- [x] 2.5 Phase 4 — Runtime controller: `apps/runtime/src/skill_registry.py`, `device_pool.py` (per-device `asyncio.Lock`), `selector_resolver.py` (4 selector types + fallback logging), `state_machine.py` (8 states), `stream_watcher.py` (Signals A–E, delta generator, timeout), `extractor.py` (clipboard sentinel → DOM → scroll-stitch), `controller.py` (`send_prompt`, `new_chat`, `stop_generation`, `select_model`, `attach_file`, modal auto-dismiss).
+- [x] 2.6 Phase 5 — Servers, CLI & gateway wiring: `apps/runtime/src/mcp_server.py` (FastMCP, 8 tools, stdio + streamable-http), `rest_api.py` (`/v1/models`, `/v1/chat/completions` blocking + SSE, `/v1/apps/{id}/new_chat|stop|state`), `cli.py` (`compile|verify|serve-mcp|serve-api`), `orchestrator.py` `profile` (`api|uichat|both`) + UI stages + skill compile, `jobs.py` upload/events/log/artifact, `main.py` `/skills*`, `/apps/{id}/skill.md`, `/jobs/upload|result|events|log|artifact`, `/v1` router mount.
+- [x] 2.7 Phase 6 — `apk-skill-project` wiring: gateway-mode `ui/pipeline-api.js`, job-type selector + "Compile AI-Chat SKILL.md" flow in `ui/pipeline-panel-view.js`, runtime SKILL.md card in `ui/apk-tab/mods-view.js`, `buildStep4RuntimeMCP()` in `ui/skill-md/mcp-setup.js`, `MCP_SETUP_INSTRUCTIONS` section.
+- [x] 2.8 Phase 7 — CI, Docker, docs, ledger: `analyze-apk.yml` `uichat-static` job, `scripts/ci_analyze.py --profile --static-only`, `docker-compose.yml` runtime service + `skills` volume, `README.md` apk2skill section, this ledger.
+
+### Architectural Integration Diagram — Section 2
+
+```mermaid
+flowchart TB
+classDef existing fill:#1e293b,stroke:#64748b,color:#f8fafc,stroke-width:1px;
+classDef planned fill:#1e1b4b,stroke:#6366f1,color:#e0e7ff,stroke-width:2px;
+classDef browser fill:#7c2d12,stroke:#f97316,color:#fff7ed,stroke-width:2px;
+subgraph Existing_Workspace ["Pre-Existing Workspace Modules Reused"]
+  ING["apps/extractor/src/ingest.py IngestManifest"];
+  EMU["apps/analyzer/src/emulator.py EmulatorManager"];
+  FRIDA["apps/analyzer/src/frida_runner.py and capture.py"];
+  ORCH["apps/gateway/src/orchestrator.py Orchestrator"];
+  JOBS["apps/gateway/src/jobs.py JobManager"];
+  MAIN["apps/gateway/src/main.py FastAPI"];
+  SCHEMA["packages/core_schema ActionCatalog and TraceRecord"];
+end
+subgraph Planned_apk2skill ["Planned apk2skill Integration"]
+  TAX["packages/core_schema/models/ui_taxonomy.py and skill_spec.py"];
+  CONT["apps/extractor/src/container.py and fingerprint.py"];
+  UIST["apps/extractor/src/ui_static.py and ui_lexicon.py"];
+  PROBE["apps/analyzer/src/ui_prober.py and ui_diff.py and ui_device.py"];
+  COMP["apps/gateway/src/skill_compiler.py"];
+  RUNTIME["apps/runtime/src controller device_pool selector_resolver state_machine stream_watcher extractor"];
+  SERVERS["apps/runtime/src mcp_server.py and rest_api.py and cli.py"];
+  SKILLS["skills/skill_id/SKILL.md"];
+end
+subgraph Browser_Client ["apk-skill-project Browser Client"]
+  PAPI["ui/pipeline-api.js Gateway Mode"];
+  PANEL["ui/pipeline-panel-view.js Compile AI-Chat SKILL.md"];
+  MCPDOC["ui/skill-md/mcp-setup.js Runtime MCP Docs"];
+end
+ING -->|"extended by"| CONT;
+CONT -->|"feeds"| UIST;
+EMU -->|"wrapped by"| PROBE;
+FRIDA -->|"traces reused"| SCHEMA;
+UIST -->|"static candidates"| COMP;
+PROBE -->|"dynamic findings"| COMP;
+COMP -->|"uses"| TAX;
+COMP -->|"writes"| SKILLS;
+ORCH -->|"new profile uichat"| COMP;
+JOBS -->|"runs"| ORCH;
+MAIN -->|"exposes skills and jobs"| JOBS;
+SKILLS -->|"loaded by"| RUNTIME;
+RUNTIME -->|"exposed via"| SERVERS;
+MAIN -->|"mounts /v1 router"| SERVERS;
+PANEL -->|"submits via"| PAPI;
+PAPI -->|"POST /jobs/upload"| MAIN;
+MCPDOC -->|"documents"| SERVERS;
+class ING,EMU,FRIDA,ORCH,JOBS,MAIN,SCHEMA existing;
+class TAX,CONT,UIST,PROBE,COMP,RUNTIME,SERVERS,SKILLS planned;
+class PAPI,PANEL,MCPDOC browser;
+```
+
+### Section 2 Review Summary
+
+- **Existing Code Reused (95% Rule):** `apps/extractor/src/ingest.py` + `parsers/` registry, `apps/analyzer/src/emulator.py` + `frida_runner.py` + `capture.py` + `explorer.py`, `apps/gateway/src/orchestrator.py` + `jobs.py` + `main.py`, `packages/core_schema`, `packages/trace_model`, `packages/openapi_gen`; `apk-skill-project/ui/pipeline-api.js` + `pipeline-panel-view.js` + `skill-md/*`. No duplicate emulator, job queue, auth, or gateway infrastructure.
+- **New Modules:** `apps/runtime/` (controller, device pool, selector resolver, state machine, stream watcher, extractor, MCP server, REST API, CLI), `apps/gateway/src/skill_compiler.py`, `apps/extractor/src/{container,fingerprint,ui_lexicon,ui_static}.py`, `apps/analyzer/src/{ui_device,ui_diff,ui_prober,vision_fallback}.py`, `packages/core_schema/models/{ui_taxonomy,ui_candidate,ui_snapshot,skill_spec}.py`.
+- **Full plan document:** `docs/plans/apk2skill-integration-plan.md` (module mapping, data contracts, API/MCP shapes, 8 phases with acceptance tests, risks, file-by-file change map).
+- **Verification:** plan only — no code changed yet; existing 328 tests remain the regression baseline.
+
+---
+
+## Section 3: apk2skill Integration — Implemented & Verified (Completed: 2026-12-31)
+
+- [x] 3.1 Phase 0 contracts shipped: `ui_taxonomy.py`, `ui_candidate.py`, `ui_snapshot.py`, `skill_spec.py` (`SkillSpec.to_markdown` / `from_markdown` round-trip), `pyproject.toml` extras `uichat` / `vision` + `apk2skill` console script.
+- [x] 3.2 Phase 1 ingestion shipped: `container.py` (`.apk/.apks/.xapk/.apkm`/split dir), `fingerprint.py` (launcher activity + UI framework), `IngestManifest` extensions, `EmulatorManager.install_apks`.
+- [x] 3.3 Phase 2 static UI lexicon shipped: `ui_lexicon.py` + `ui_static.py` over `strings.xml`, layouts, smali, JS assets with obfuscated-ID penalty.
+- [x] 3.4 Phase 3 dynamic prober + compiler shipped: `ui_device.py`, `ui_diff.py`, `ui_prober.py` (Probes 1–6), `vision_fallback.py` (OpenProxy Gate 1 OpenAI-compatible endpoint + Set-of-Mark), `skill_compiler.py` (`compile_skill`, `write_skill`, `verify_skill`).
+- [x] 3.5 Phase 4 runtime controller shipped: `skill_registry.py`, `device_pool.py`, `selector_resolver.py`, `state_machine.py`, `stream_watcher.py` (Signals A–E), `extractor.py` (clipboard → DOM → scroll-stitch), `controller.py`.
+- [x] 3.6 Phase 5 servers + gateway wiring shipped: `mcp_server.py` (8 tools), `rest_api.py` (`/v1/models`, `/v1/chat/completions` blocking + SSE, `/v1/apps/{id}/new_chat|stop|state`), `cli.py` (`compile|verify|serve-mcp|serve-api`), `orchestrator.py` profile `api|uichat|both`, `jobs.py` upload/events/log/artifact, `main.py` `/skills*`, `/apps/{id}/skill.md`, `/jobs/upload|result|events|log|artifact`, `/v1` router mount.
+- [x] 3.7 Phase 6 `apk-skill-project` wiring shipped: gateway-mode `pipeline-api.js`, job-type selector + "Compile AI-Chat SKILL.md" in `pipeline-panel-view.js`, runtime SKILL.md card in `mods-view.js`, `buildStep4RuntimeMCP()` in `mcp-setup.js`, `MCP_SETUP_INSTRUCTIONS` section, browser static-only `ui/skill-md/runtime-skill.js` fallback.
+- [x] 3.8 Phase 7 CI/Docker/docs shipped: `analyze-apk.yml` `uichat-static` job, `scripts/ci_analyze.py --profile --static-only`, `docker-compose.yml` `runtime` service + `./skills` mount, `README.md` apk2skill section.
+
+### Architectural Integration Diagram — Section 3
+
+```mermaid
+flowchart TB
+classDef existing fill:#1e293b,stroke:#64748b,color:#f8fafc,stroke-width:1px;
+classDef added fill:#065f46,stroke:#10b981,color:#ecfdf5,stroke-width:2px;
+classDef browser fill:#7c2d12,stroke:#f97316,color:#fff7ed,stroke-width:2px;
+classDef external fill:#1e1b4b,stroke:#6366f1,color:#e0e7ff,stroke-width:2px;
+subgraph Existing_Workspace ["Pre-Existing Workspace Modules Reused"]
+  ING["apps/extractor/src/ingest.py IngestManifest"];
+  EMU["apps/analyzer/src/emulator.py EmulatorManager"];
+  ORCH["apps/gateway/src/orchestrator.py Orchestrator"];
+  JOBS["apps/gateway/src/jobs.py JobManager"];
+  MAIN["apps/gateway/src/main.py FastAPI"];
+  SCHEMA["packages/core_schema ActionCatalog and TraceRecord"];
+end
+subgraph Shipped_apk2skill ["Shipped apk2skill Integration"]
+  TAX["packages/core_schema/models ui_taxonomy and skill_spec"];
+  CONT["apps/extractor/src container and fingerprint"];
+  UIST["apps/extractor/src ui_static and ui_lexicon"];
+  PROBE["apps/analyzer/src ui_prober and ui_diff and ui_device"];
+  VISION["apps/analyzer/src vision_fallback.py OpenProxy Gate 1"];
+  COMP["apps/gateway/src skill_compiler.py"];
+  RUNTIME["apps/runtime/src controller device_pool selector_resolver state_machine stream_watcher extractor"];
+  SERVERS["apps/runtime/src mcp_server.py and rest_api.py and cli.py"];
+  SKILLS["skills/skill_id/SKILL.md"];
+end
+subgraph Browser_Client ["apk-skill-project Browser Client"]
+  PAPI["ui/pipeline-api.js Gateway Mode"];
+  PANEL["ui/pipeline-panel-view.js Compile AI-Chat SKILL.md"];
+  RUNTIMEJS["ui/skill-md/runtime-skill.js Static Fallback"];
+  MCPDOC["ui/skill-md/mcp-setup.js Runtime MCP Docs"];
+end
+ING -->|"extended by"| CONT;
+CONT -->|"feeds"| UIST;
+EMU -->|"wrapped by"| PROBE;
+UIST -->|"static candidates"| COMP;
+PROBE -->|"dynamic findings"| COMP;
+VISION -->|"optional role resolution"| PROBE;
+COMP -->|"uses"| TAX;
+COMP -->|"writes"| SKILLS;
+ORCH -->|"profile uichat"| COMP;
+JOBS -->|"runs"| ORCH;
+MAIN -->|"exposes skills and jobs"| JOBS;
+SKILLS -->|"loaded by"| RUNTIME;
+RUNTIME -->|"exposed via"| SERVERS;
+MAIN -->|"mounts /v1 router"| SERVERS;
+PANEL -->|"submits via"| PAPI;
+PAPI -->|"POST /jobs/upload"| MAIN;
+RUNTIMEJS -->|"browser-only SKILL.md"| SKILLS;
+MCPDOC -->|"documents"| SERVERS;
+class ING,EMU,ORCH,JOBS,MAIN,SCHEMA existing;
+class TAX,CONT,UIST,PROBE,COMP,RUNTIME,SERVERS,SKILLS added;
+class PAPI,PANEL,RUNTIMEJS,MCPDOC browser;
+class VISION external;
+```
+
+### Section 3 Review Summary
+
+- **Existing Code Reused (95% Rule):** `apps/extractor/src/ingest.py` + `parsers/` registry, `apps/analyzer/src/emulator.py` + `frida_runner.py` + `capture.py`, `apps/gateway/src/orchestrator.py` + `jobs.py` + `main.py`, `packages/core_schema`, `packages/openapi_gen`; `apk-skill-project/ui/pipeline-api.js` + `pipeline-panel-view.js` + `mods-view.js` + `skill-md/*`. No duplicate emulator, job queue, auth, or gateway infrastructure.
+- **New Modules:** `apps/runtime/` (controller, device pool, selector resolver, state machine, stream watcher, extractor, MCP server, REST API, CLI), `apps/gateway/src/skill_compiler.py`, `apps/extractor/src/{container,fingerprint,ui_lexicon,ui_static}.py`, `apps/analyzer/src/{ui_device,ui_diff,ui_prober,vision_fallback}.py`, `packages/core_schema/models/{ui_taxonomy,ui_candidate,ui_snapshot,skill_spec}.py`, `apk-skill-project/ui/skill-md/runtime-skill.js`.
+- **Verification:** `python -m ruff check .` → All checks passed; `python -m pytest tests/ -q` → 424 passed (328 existing + 96 new); `docker-compose.yml` YAML validated (`gateway`, `emulator`, `runtime`; `runtime` profile `uichat`); JS syntax checks + Node harness `ALL JS HARNESS CHECKS PASSED`; browser static SKILL.md parsed by Python `SkillSpec.from_markdown` (`chat-android`).
+- **Vision fallback:** OpenProxy Gate 1 client key (`tier_level: gate1_unlimited`, label `shadow-apk-gateway:apk2skill-vision`) stored in gitignored `.env` as `OPENPROXY_API_KEY`; verified HTTP 200 via `https://free.zero-api.dev/v1` with `OPENPROXY_VISION_MODEL=auto`.
+- **Open items:** `apk-skill-project` changes remain uncommitted pending approval; `capy/apk2skill-integration` branch PR pending.

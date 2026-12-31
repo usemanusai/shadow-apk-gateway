@@ -669,6 +669,101 @@ The Docker image includes:
 - All Python dependencies pre-installed
 - Health check on `/health` endpoint
 
+### apk2skill runtime service
+
+`docker-compose.yml` also defines a `runtime` service (profile `uichat`) that serves compiled `SKILL.md` files over the OpenAI-compatible `/v1/*` API:
+
+```bash
+# Start gateway + runtime with the uichat profile
+docker compose --profile uichat up --build
+
+# Runtime API at http://localhost:8000/v1
+# Skills are read from ./skills (mounted at /app/skills)
+```
+
+---
+
+## 🧠 apk2skill — AI-Chat App-to-SKILL Compiler
+
+apk2skill compiles an Android AI-chat app (ChatGPT, Claude, Gemini, …) into a portable `SKILL.md` that describes how to drive the app's UI, then serves that skill through an MCP server and an OpenAI-compatible REST API. It lives inside this gateway and reuses the existing ingestion, emulator, job queue, and FastAPI infrastructure.
+
+### Pipeline
+
+1. **Ingest** — `apps/extractor/src/container.py` unpacks `.apk`, `.apks`, `.xapk`, `.apkm`, or a split directory into a base APK + splits; `fingerprint.py` finds the launcher activity and detects the UI framework (Compose, Flutter, React Native, WebView, Views).
+2. **Static UI analysis** — `ui_lexicon.py` + `ui_static.py` scan `strings.xml`, layouts, smali, and JS assets for role candidates (prompt input, send button, new chat, attach, model picker, …) with an obfuscated-ID penalty.
+3. **Dynamic probing** (optional) — `ui_prober.py` drives an emulator/device through Probes 1–6, diffs UI snapshots (`ui_diff.py`), and promotes roles from observed state transitions. `vision_fallback.py` can resolve ambiguous nodes via an OpenAI-compatible vision endpoint (Set-of-Mark rendering).
+4. **Compile** — `apps/gateway/src/skill_compiler.py` merges static candidates and dynamic findings into a `SkillSpec` and writes `skills/<skill_id>/SKILL.md` with YAML frontmatter (`skill_kind: ui_runtime`) plus `selectors`, `states`, `wait_profile`, and `workflows` blocks.
+5. **Runtime** — `apps/runtime/` loads the skill, resolves selectors against a device, drives the state machine, watches the response stream (Signals A–E), and extracts the final text (clipboard sentinel → DOM → scroll-stitch).
+
+### CLI
+
+```bash
+# Install runtime extras
+pip install -e ".[uichat,vision]"
+
+# Compile a SKILL.md from a decompiled APK directory (static-only, no device)
+apk2skill compile ./decompiled --from-decompiled --static-only --out ./skills
+
+# Compile from an APK/APKS/XAPK/APKM (dynamic probing when a device is attached)
+apk2skill compile ./app.apk --out ./skills --device emulator-5554
+
+# Verify a compiled skill
+apk2skill verify ./skills/chat-android/SKILL.md --static-only
+
+# Serve the skill over MCP (stdio or streamable HTTP)
+apk2skill serve-mcp --skills-dir ./skills
+
+# Serve the OpenAI-compatible REST API
+apk2skill serve-api --skills-dir ./skills --host 0.0.0.0 --port 8000
+```
+
+### Gateway API
+
+| Method | Path | Description |
+|--------|------|-------------|
+| `POST` | `/jobs/upload` | Upload an APK/container; supports `profile=api\|uichat\|both`, `device_serial`, `vision_model` |
+| `GET` | `/jobs/{id}` | Job status, stage, and result summary |
+| `GET` | `/jobs/{id}/result` | Full job result including `skill_id` / `skill_path` |
+| `GET` | `/jobs/{id}/events` | SSE stream of job events |
+| `GET` | `/jobs/{id}/log` | Job log lines |
+| `GET` | `/jobs/{id}/artifact` | Artifact zip (includes `skills/<id>/SKILL.md`) |
+| `GET` | `/skills` | List compiled runtime skills |
+| `GET` | `/skills/{skill_id}` | Skill metadata and spec |
+| `GET` | `/skills/{skill_id}/skill.md` | Raw `SKILL.md` |
+| `GET` | `/apps/{app_id}/skill.md` | Latest compiled skill for an app |
+| `POST` | `/skills/{skill_id}/verify` | Verify a compiled skill (static or live device) |
+| `GET` | `/v1/models` | OpenAI-compatible model list (one entry per compiled skill) |
+| `POST` | `/v1/chat/completions` | Blocking or SSE (`stream: true`) chat completion backed by the app UI |
+| `POST` | `/v1/apps/{skill_id}/new_chat` | Start a fresh chat in the app |
+| `POST` | `/v1/apps/{skill_id}/stop` | Stop the current generation |
+| `GET` | `/v1/apps/{skill_id}/state` | Current UI state of the app |
+
+All `/v1/*` routes are also mounted on the gateway itself, so a single process can serve both the APK gateway and the OpenAI-compatible runtime. Set `GATEWAY_API_KEY` to require `X-API-Key` or `Authorization: Bearer` on `/v1/*`.
+
+### MCP server
+
+`apk2skill serve-mcp` exposes 8 tools: `list_skills`, `get_skill`, `get_app_state`, `new_chat`, `send_prompt`, `send_prompt_stream`, `stop_generation`, and `get_latest_response`. Transport is stdio by default; pass `--transport http --port 8081` for streamable HTTP.
+
+### Vision fallback (OpenProxy Gate 1)
+
+When static and dynamic signals cannot disambiguate a node, `vision_fallback.py` sends a Set-of-Mark annotated screenshot to an OpenAI-compatible vision endpoint. Configure it with:
+
+```bash
+OPENPROXY_BASE_URL=https://free.zero-api.dev/v1
+OPENPROXY_API_KEY=sk-op-...        # Gate 1 client key, stored in gitignored .env
+OPENPROXY_VISION_MODEL=auto
+```
+
+The fallback is optional: without `OPENPROXY_API_KEY` the pipeline runs static-only and logs that vision resolution was skipped.
+
+### Browser-side static compilation
+
+`apk-skill-project` can compile a static-only `SKILL.md` entirely in the browser (`ui/skill-md/runtime-skill.js`) when the gateway is unreachable, and submits gateway jobs (`POST /jobs/upload`, `profile=uichat`) when it is. Both paths produce the same `SkillSpec` format.
+
+### CI
+
+`.github/workflows/analyze-apk.yml` includes a `uichat-static` job that compiles the fixture decompiled app with `--static-only`, verifies the resulting `SKILL.md`, and uploads it as an artifact. `scripts/ci_analyze.py` accepts `--profile api|uichat|both` and `--static-only` for local/CI runs.
+
 ---
 
 ## 🤝 Contributing

@@ -60,11 +60,22 @@ def _write_summary(
         f"- **Job ID:** `{job_dict.get('job_id')}`",
         f"- **Package:** `{job_dict.get('package_name')}`",
         f"- **App ID:** `{job_dict.get('app_id')}`",
+        f"- **Profile:** `{job_dict.get('profile', 'api')}`",
         f"- **Stage:** `{job_dict.get('stage')}`",
         f"- **Actions discovered:** {job_dict.get('actions_discovered', 0)}",
         f"- **Elapsed:** {job_dict.get('elapsed_seconds', 0)}s",
         "",
     ]
+
+    if job_dict.get("skill_id"):
+        lines.extend([
+            "## Runtime Skill",
+            "",
+            f"- **Skill ID:** `{job_dict.get('skill_id')}`",
+            f"- **SKILL.md:** `{job_dict.get('skill_path')}`",
+            f"- **UI framework:** `{job_dict.get('ui_framework')}`",
+            "",
+        ])
 
     if job_dict.get("error"):
         lines.extend(["## Error", "", "```", str(job_dict["error"]), "```", ""])
@@ -103,34 +114,41 @@ async def _run(args: argparse.Namespace) -> int:
             temp_dir = tempfile.TemporaryDirectory()
             apk_path = str(_download_apk(apk_path, Path(temp_dir.name)))
 
-        orchestrator = Orchestrator(output_base_dir=str(out_dir / "jobs"))
+        orchestrator = Orchestrator(
+            output_base_dir=str(out_dir / "jobs"),
+            skills_dir=out_dir / "skills",
+        )
         job = await orchestrator.run_pipeline(
             apk_path=apk_path,
-            skip_dynamic=args.skip_dynamic,
+            skip_dynamic=args.skip_dynamic or args.static_only,
             skip_review=args.skip_review,
             webhook_url=args.webhook_url,
             reference_har=args.reference_har,
+            profile=args.profile,
         )
 
         job_dict = job.to_dict()
         (out_dir / "job.json").write_text(json.dumps(job_dict, indent=2), encoding="utf-8")
 
-        if job.stage != PipelineStage.COMPLETE or not job.catalog_path:
+        if job.stage != PipelineStage.COMPLETE:
             _write_summary(out_dir, job_dict, None, [])
             print(f"Analysis failed: {job.error}", file=sys.stderr)
             return 1
 
-        catalog = _load_catalog(job.catalog_path)
         exported: list[Path] = []
+        if job.skill_path:
+            exported.append(Path(job.skill_path))
 
-        json_path, yaml_path = _export_openapi(catalog, out_dir, include_unapproved=False)
-        exported.extend([json_path, yaml_path])
-        exported.append(_export_postman(catalog, out_dir))
-        exported.append(_export_curl(catalog, out_dir))
+        catalog = _load_catalog(job.catalog_path) if job.catalog_path else None
+        if catalog is not None:
+            json_path, yaml_path = _export_openapi(catalog, out_dir, include_unapproved=False)
+            exported.extend([json_path, yaml_path])
+            exported.append(_export_postman(catalog, out_dir))
+            exported.append(_export_curl(catalog, out_dir))
 
         diff_dict: dict | None = None
         breaking = False
-        if args.baseline:
+        if args.baseline and catalog is not None:
             baseline = _load_catalog(args.baseline)
             diff = diff_catalogs(baseline, catalog)
             diff_dict = diff.to_dict()
@@ -164,6 +182,17 @@ def main() -> None:
         help="Exit 1 when breaking changes are detected against the baseline",
     )
     parser.add_argument("--skip-dynamic", action="store_true", help="Skip dynamic analysis")
+    parser.add_argument(
+        "--profile",
+        choices=["api", "uichat", "both"],
+        default="api",
+        help="Pipeline profile: api catalog (default), uichat runtime SKILL.md, or both",
+    )
+    parser.add_argument(
+        "--static-only",
+        action="store_true",
+        help="Skip dynamic probing/analysis (implies --skip-dynamic)",
+    )
     parser.add_argument(
         "--skip-review", action="store_true", help="Skip auto-approval review stage"
     )

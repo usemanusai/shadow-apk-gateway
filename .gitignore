@@ -63,6 +63,7 @@ venv.bak/
 # Shadow APK Gateway specific
 output/
 data/
+skills/
 sqlite/
 *.sqlite
 *.db

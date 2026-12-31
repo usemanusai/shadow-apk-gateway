@@ -65,6 +65,25 @@ class IngestManifest(BaseModel):
     has_native_libs: bool = False
     native_abis: list[str] = Field(default_factory=list)
 
+    # Container and UI metadata (apk2skill)
+    container_type: str = Field(
+        default="apk",
+        description="apk | xapk | apks | apkm | split_dir",
+    )
+    base_apk_path: str | None = Field(
+        default=None, description="Absolute path to the base APK inside the container"
+    )
+    split_apk_paths: list[str] = Field(
+        default_factory=list, description="Additional split APKs for adb install-multiple"
+    )
+    launcher_activity: str | None = Field(
+        default=None, description="Fully-qualified launcher activity (MAIN + LAUNCHER)"
+    )
+    ui_framework: str = Field(
+        default="NATIVE_VIEW",
+        description="NATIVE_VIEW | JETPACK_COMPOSE | FLUTTER | REACT_NATIVE",
+    )
+
     @staticmethod
     def compute_sha256(apk_path: str | Path) -> str:
         """Compute SHA-256 hex digest of an APK file."""

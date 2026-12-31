@@ -20,6 +20,15 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+uichat = [
+    "uiautomator2>=3.0",
+    "adbutils>=2.0",
+    "Pillow>=10.0",
+    "mcp>=1.2,<2",
+]
+vision = [
+    "litellm>=1.40",
+]
 dev = [
     "pytest>=8.0",
     "pytest-asyncio>=0.23",
@@ -29,6 +38,9 @@ dev = [
     "mypy>=1.8",
     "black>=24.0",
 ]
+
+[project.scripts]
+apk2skill = "apps.runtime.src.cli:cli"
 
 [build-system]
 requires = ["setuptools>=68.0", "wheel"]

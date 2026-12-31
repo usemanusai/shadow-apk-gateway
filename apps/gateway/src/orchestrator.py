@@ -48,8 +48,14 @@ class PipelineStage(StrEnum):
     GENERATING = "generating"
     REVIEWING = "reviewing"
     REPLAYING = "replaying"
+    UI_STATIC_ANALYSIS = "ui_static_analysis"
+    UI_DYNAMIC_PROBING = "ui_dynamic_probing"
+    SKILL_COMPILING = "skill_compiling"
     COMPLETE = "complete"
     FAILED = "failed"
+
+
+PIPELINE_PROFILES = ("api", "uichat", "both")
 
 
 @dataclass
@@ -72,6 +78,14 @@ class PipelineJob:
     replay_report_path: str | None = None
     webhook_url: str | None = None
     actions_discovered: int = 0
+    profile: str = "api"
+    skill_id: str | None = None
+    skill_path: str | None = None
+    ui_framework: str | None = None
+    launcher_activity: str | None = None
+    device_serial: str | None = None
+    needs_human: bool = False
+    warnings: list[str] = field(default_factory=list)
 
     @property
     def elapsed_seconds(self) -> float:
@@ -95,6 +109,14 @@ class PipelineJob:
             "har_path": self.har_path,
             "replay_report_path": self.replay_report_path,
             "actions_discovered": self.actions_discovered,
+            "profile": self.profile,
+            "skill_id": self.skill_id,
+            "skill_path": self.skill_path,
+            "ui_framework": self.ui_framework,
+            "launcher_activity": self.launcher_activity,
+            "device_serial": self.device_serial,
+            "needs_human": self.needs_human,
+            "warnings": list(self.warnings),
         }
 
     @classmethod
@@ -122,6 +144,14 @@ class PipelineJob:
             replay_report_path=data.get("replay_report_path"),
             webhook_url=data.get("webhook_url"),
             actions_discovered=int(data.get("actions_discovered", 0)),
+            profile=str(data.get("profile", "api")),
+            skill_id=data.get("skill_id"),
+            skill_path=data.get("skill_path"),
+            ui_framework=data.get("ui_framework"),
+            launcher_activity=data.get("launcher_activity"),
+            device_serial=data.get("device_serial"),
+            needs_human=bool(data.get("needs_human", False)),
+            warnings=list(data.get("warnings", []) or []),
         )
 
 
@@ -146,6 +176,10 @@ class Orchestrator:
         on_catalog_ready: CatalogCallback | None = None,
         webhook_url: str | None = None,
         dynamic_runner: Callable[[PipelineJob, dict], Awaitable[list[dict]]] | None = None,
+        skills_dir: str | Path | None = None,
+        on_skill_ready: Callable[[Any], None] | None = None,
+        ui_prober_runner: Callable[[PipelineJob, dict, Any], Awaitable[Any]] | None = None,
+        vision_model: str | None = None,
     ):
         self.output_base_dir = Path(output_base_dir)
         self.jobs: dict[str, PipelineJob] = {}
@@ -153,6 +187,14 @@ class Orchestrator:
         self.webhook_url = webhook_url or os.environ.get("GATEWAY_WEBHOOK_URL", "")
         self._dynamic_runner = dynamic_runner
         self._job_callbacks: list[JobCallback] = []
+        self.skills_dir = (
+            Path(skills_dir)
+            if skills_dir is not None
+            else self.output_base_dir.parent / "skills"
+        )
+        self.on_skill_ready = on_skill_ready
+        self._ui_prober_runner = ui_prober_runner
+        self.vision_model = vision_model
 
     # ------------------------------------------------------------------
     # Job persistence
@@ -227,6 +269,11 @@ class Orchestrator:
             "actions_discovered": job.actions_discovered,
             "catalog_path": job.catalog_path,
             "openapi_path": job.openapi_path,
+            "profile": job.profile,
+            "skill_id": job.skill_id,
+            "skill_path": job.skill_path,
+            "needs_human": job.needs_human,
+            "warnings": list(job.warnings),
             "timestamp": time.time(),
         }
         for attempt in range(2):
@@ -259,27 +306,38 @@ class Orchestrator:
         webhook_url: str | None = None,
         reference_har: str | None = None,
         job: PipelineJob | None = None,
+        profile: str = "api",
+        device_serial: str | None = None,
+        vision_model: str | None = None,
     ) -> PipelineJob:
         """Execute the full analysis pipeline for an APK.
 
         Args:
-            apk_path: Path to the APK file.
-            skip_dynamic: Skip dynamic analysis (emulator + frida).
+            apk_path: Path to the APK-family container.
+            skip_dynamic: Skip dynamic analysis (emulator + frida / UI probing).
             skip_review: Skip the review/approval stage.
             webhook_url: Optional per-job webhook URL for notifications.
             reference_har: Optional HAR file to replay for regression detection.
             job: Optional pre-created job (used by the JobManager queue so the
                 caller's job object is updated in place).
+            profile: ``api`` (default), ``uichat`` (runtime SKILL.md), or ``both``.
+            device_serial: Optional device serial for UI probing.
+            vision_model: Optional vision model override for Set-of-Mark fallback.
 
         Returns:
             A PipelineJob with results.
         """
+        if profile not in PIPELINE_PROFILES:
+            raise ValueError(f"Unsupported pipeline profile: {profile}")
         if job is None:
             job = PipelineJob(apk_path=apk_path, webhook_url=webhook_url)
         else:
             job.apk_path = apk_path
             if webhook_url:
                 job.webhook_url = webhook_url
+        job.profile = profile
+        if device_serial:
+            job.device_serial = device_serial
         job.started_at = time.time()
         job.output_dir = str(self.output_base_dir / job.job_id)
         Path(job.output_dir).mkdir(parents=True, exist_ok=True)
@@ -293,57 +351,98 @@ class Orchestrator:
             logger.info("[%s] Stage 1: Ingesting APK", job.job_id)
             manifest = await self._ingest(job)
             job.package_name = manifest.get("package_name", "unknown")
-            job.progress = 0.15
+            job.ui_framework = manifest.get("ui_framework")
+            job.launcher_activity = manifest.get("launcher_activity")
+            job.progress = 0.10 if profile == "uichat" else 0.15
             await self._emit(job, "stage")
 
-            # Stage 2: Static Analysis
-            job.stage = PipelineStage.STATIC_ANALYSIS
-            logger.info("[%s] Stage 2: Static analysis", job.job_id)
-            static_findings = await self._static_analysis(job, manifest)
-            job.progress = 0.35
-            await self._emit(job, "stage")
+            catalog: dict | None = None
+            static_candidates = None
+            dynamic_findings = None
 
-            # Stage 3: Dynamic Analysis
-            trace_records: list[dict] = []
-            if not skip_dynamic:
-                job.stage = PipelineStage.DYNAMIC_ANALYSIS
-                logger.info("[%s] Stage 3: Dynamic analysis", job.job_id)
-                trace_records = await self._dynamic_analysis(job, manifest)
-            job.progress = 0.60
-            await self._emit(job, "stage")
+            if profile in ("api", "both"):
+                api_scale = 1.0 if profile == "api" else 0.55
 
-            # Stage 4: Merge
-            job.stage = PipelineStage.MERGING
-            logger.info("[%s] Stage 4: Merging findings", job.job_id)
-            catalog = await self._merge(job, manifest, static_findings, trace_records)
-            job.progress = 0.80
-            await self._emit(job, "stage")
+                # Stage 2: Static Analysis
+                job.stage = PipelineStage.STATIC_ANALYSIS
+                logger.info("[%s] Stage 2: Static analysis", job.job_id)
+                static_findings = await self._static_analysis(job, manifest)
+                job.progress = 0.35 * api_scale
+                await self._emit(job, "stage")
 
-            # Stage 5: Review (auto-approve high-confidence actions before export)
-            if not skip_review:
-                job.stage = PipelineStage.REVIEWING
-                logger.info("[%s] Stage 5: Auto-approving high-confidence actions", job.job_id)
-                await self._auto_approve(job, catalog)
-            job.progress = 0.85
-            await self._emit(job, "stage")
+                # Stage 3: Dynamic Analysis
+                trace_records: list[dict] = []
+                if not skip_dynamic:
+                    job.stage = PipelineStage.DYNAMIC_ANALYSIS
+                    logger.info("[%s] Stage 3: Dynamic analysis", job.job_id)
+                    trace_records = await self._dynamic_analysis(job, manifest)
+                job.progress = 0.60 * api_scale
+                await self._emit(job, "stage")
 
-            # Stage 6: Generate OpenAPI (approved + confidence >= 0.40)
-            job.stage = PipelineStage.GENERATING
-            logger.info("[%s] Stage 6: Generating OpenAPI spec", job.job_id)
-            await self._generate_spec(job, catalog)
-            job.progress = 0.90
-            await self._emit(job, "stage")
+                # Stage 4: Merge
+                job.stage = PipelineStage.MERGING
+                logger.info("[%s] Stage 4: Merging findings", job.job_id)
+                catalog = await self._merge(job, manifest, static_findings, trace_records)
+                job.progress = 0.80 * api_scale
+                await self._emit(job, "stage")
 
-            # Stage 7: Optional replay regression
-            if reference_har:
-                job.stage = PipelineStage.REPLAYING
-                logger.info("[%s] Stage 7: Replaying reference HAR", job.job_id)
-                await self._run_replay(job, catalog, reference_har)
+                # Stage 5: Review (auto-approve high-confidence actions before export)
+                if not skip_review:
+                    job.stage = PipelineStage.REVIEWING
+                    logger.info("[%s] Stage 5: Auto-approving high-confidence actions", job.job_id)
+                    await self._auto_approve(job, catalog)
+                job.progress = 0.85 * api_scale
+                await self._emit(job, "stage")
+
+                # Stage 6: Generate OpenAPI (approved + confidence >= 0.40)
+                job.stage = PipelineStage.GENERATING
+                logger.info("[%s] Stage 6: Generating OpenAPI spec", job.job_id)
+                await self._generate_spec(job, catalog)
+                job.progress = 0.90 * api_scale
+                await self._emit(job, "stage")
+
+                # Stage 7: Optional replay regression
+                if reference_har:
+                    job.stage = PipelineStage.REPLAYING
+                    logger.info("[%s] Stage 7: Replaying reference HAR", job.job_id)
+                    await self._run_replay(job, catalog, reference_har)
+
+            if profile in ("uichat", "both"):
+                base = 0.55 if profile == "both" else 0.0
+                span = 0.40 if profile == "both" else 1.0
+
+                job.stage = PipelineStage.UI_STATIC_ANALYSIS
+                logger.info("[%s] UI static analysis", job.job_id)
+                static_candidates = await self._ui_static_analysis(job, manifest)
+                job.progress = base + 0.25 * span
+                await self._emit(job, "stage")
+
+                if not skip_dynamic:
+                    job.stage = PipelineStage.UI_DYNAMIC_PROBING
+                    logger.info("[%s] UI dynamic probing", job.job_id)
+                    dynamic_findings = await self._ui_dynamic_probing(
+                        job, manifest, static_candidates
+                    )
+                job.progress = base + 0.65 * span
+                await self._emit(job, "stage")
+
+                job.stage = PipelineStage.SKILL_COMPILING
+                logger.info("[%s] Compiling runtime skill", job.job_id)
+                await self._skill_compile(
+                    job,
+                    manifest,
+                    static_candidates,
+                    dynamic_findings,
+                    vision_model=vision_model,
+                )
+                job.progress = base + 0.90 * span
+                await self._emit(job, "stage")
 
             job.stage = PipelineStage.COMPLETE
             job.progress = 1.0
             job.completed_at = time.time()
-            job.actions_discovered = len(catalog.get("actions", []))
+            if catalog is not None:
+                job.actions_discovered = len(catalog.get("actions", []))
             logger.info(
                 "[%s] Pipeline complete in %.1fs. Discovered %d actions.",
                 job.job_id, job.elapsed_seconds, job.actions_discovered,
@@ -358,6 +457,122 @@ class Orchestrator:
             await self._emit(job, "failed")
 
         return job
+
+    async def _ui_static_analysis(self, job: PipelineJob, manifest: dict):
+        """Run the static UI lexicon analyzer and persist candidates."""
+        from apps.extractor.src.ui_static import run_ui_static_analysis
+        from packages.core_schema.models.ingest_manifest import IngestManifest
+
+        manifest_obj = IngestManifest.model_validate(manifest)
+        candidates = run_ui_static_analysis(manifest_obj)
+        candidates_path = Path(job.output_dir) / "ui_static_candidates.json"
+        candidates_path.write_text(candidates.model_dump_json(indent=2), encoding="utf-8")
+        return candidates
+
+    async def _ui_dynamic_probing(self, job: PipelineJob, manifest: dict, static_candidates):
+        """Run Probes 1-6 against a device/emulator and return DynamicFindings."""
+        if self._ui_prober_runner is not None:
+            return await self._ui_prober_runner(job, manifest, static_candidates)
+
+        from packages.core_schema.models.ingest_manifest import IngestManifest
+
+        manifest_obj = IngestManifest.model_validate(manifest)
+
+        if job.device_serial:
+            from apps.analyzer.src.ui_device import AdbDevice
+            from apps.analyzer.src.ui_prober import UIProber
+
+            try:
+                device = AdbDevice(job.device_serial)
+                prober = UIProber(device)
+                findings = await prober.run(
+                    manifest_obj, static_candidates, job.output_dir, apk_path=job.apk_path
+                )
+            except Exception as exc:
+                logger.warning("[%s] Dynamic UI probing failed: %s", job.job_id, exc)
+                job.warnings.append(f"Dynamic UI probing failed: {exc}")
+                return None
+            if findings.needs_human:
+                job.needs_human = True
+                job.warnings.append(
+                    "App requires authentication; dynamic probing paused for human login"
+                )
+            return findings
+
+        if not self.dynamic_analysis_available():
+            logger.warning(
+                "[%s] Dynamic UI probing skipped: adb/emulator not available on this host",
+                job.job_id,
+            )
+            job.warnings.append(
+                "Dynamic UI probing skipped: adb/emulator not available on this host"
+            )
+            return None
+
+        from apps.analyzer.src.emulator import EmulatorConfig, EmulatorManager
+        from apps.analyzer.src.ui_device import AdbDevice
+        from apps.analyzer.src.ui_prober import UIProber
+
+        emulator = EmulatorManager(EmulatorConfig())
+        try:
+            emulator.create_avd()
+            emulator.start_avd()
+            if not emulator.wait_for_boot():
+                raise RuntimeError("Emulator did not finish booting in time")
+            device = AdbDevice(emulator._serial, adb_path=emulator.adb_path)
+            prober = UIProber(device)
+            findings = await prober.run(
+                manifest_obj, static_candidates, job.output_dir, apk_path=job.apk_path
+            )
+            if findings.needs_human:
+                job.needs_human = True
+                job.warnings.append(
+                    "App requires authentication; dynamic probing paused for human login"
+                )
+            return findings
+        except Exception as exc:
+            logger.warning("[%s] Dynamic UI probing failed: %s", job.job_id, exc)
+            job.warnings.append(f"Dynamic UI probing failed: {exc}")
+            return None
+        finally:
+            with contextlib.suppress(Exception):
+                emulator.stop_avd()
+
+    async def _skill_compile(
+        self,
+        job: PipelineJob,
+        manifest: dict,
+        static_candidates,
+        dynamic_findings,
+        *,
+        vision_model: str | None = None,
+    ):
+        """Compile static + dynamic UI findings into skills/<skill_id>/SKILL.md."""
+        from apps.analyzer.src.vision_fallback import vision_config_from_env
+        from apps.gateway.src.skill_compiler import compile_skill, write_skill
+        from packages.core_schema.models.ingest_manifest import IngestManifest
+
+        manifest_obj = IngestManifest.model_validate(manifest)
+        vision_config = vision_config_from_env()
+        resolved_model = vision_model or self.vision_model
+        if resolved_model:
+            vision_config.model = resolved_model
+        spec = compile_skill(
+            manifest_obj,
+            static_candidates,
+            dynamic_findings,
+            output_dir=job.output_dir,
+            vision_config=vision_config,
+        )
+        skill_path = write_skill(spec, self.skills_dir)
+        job.skill_id = spec.frontmatter.skill_id
+        job.skill_path = str(skill_path)
+        if self.on_skill_ready is not None:
+            try:
+                self.on_skill_ready(spec)
+            except Exception as exc:
+                logger.warning("[%s] Skill registration callback failed: %s", job.job_id, exc)
+        return spec
 
     async def _ingest(self, job: PipelineJob) -> dict:
         """Ingest the APK file."""
@@ -441,7 +656,13 @@ class Orchestrator:
             if not emulator.wait_for_boot():
                 raise RuntimeError("Emulator did not finish booting in time")
 
-            emulator.install_apk(job.apk_path)
+            install_paths = []
+            if manifest.get("base_apk_path"):
+                install_paths.append(manifest["base_apk_path"])
+            else:
+                install_paths.append(job.apk_path)
+            install_paths.extend(manifest.get("split_apk_paths", []) or [])
+            emulator.install_apks(install_paths)
             frida.push_server()
             frida.start_server()
             frida.spawn_and_attach(package_name)

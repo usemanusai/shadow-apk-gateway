@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<hierarchy rotation="0">
+  <node index="0" text="" resource-id="" class="android.widget.FrameLayout" package="com.example.chat" content-desc="" clickable="false" enabled="true" focusable="false" scrollable="false" bounds="[0,0][1080,2400]">
+    <node index="0" text="" resource-id="com.example.chat:id/message_list" class="androidx.recyclerview.widget.RecyclerView" content-desc="" clickable="false" enabled="true" scrollable="true" bounds="[0,220][1080,2000]">
+      <node index="0" text="Part one of the answer." resource-id="com.example.chat:id/response" class="android.widget.TextView" content-desc="" clickable="false" enabled="true" scrollable="false" bounds="[40,300][1040,500]" />
+    </node>
+    <node index="1" text="" resource-id="com.example.chat:id/input" class="android.widget.EditText" content-desc="Message" clickable="true" enabled="true" focusable="true" scrollable="false" bounds="[40,2060][860,2200]" />
+    <node index="2" text="" resource-id="com.example.chat:id/send" class="android.widget.ImageButton" content-desc="Send" clickable="true" enabled="true" scrollable="false" bounds="[900,2060][1040,2200]" />
+  </node>
+</hierarchy>

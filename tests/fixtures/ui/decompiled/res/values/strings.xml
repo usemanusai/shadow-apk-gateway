@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ExampleChat</string>
+    <string name="new_chat">New chat</string>
+    <string name="send">Send</string>
+    <string name="stop_generating">Stop generating</string>
+    <string name="copy_response">Copy</string>
+    <string name="regenerate">Regenerate</string>
+    <string name="sign_in">Sign in to continue</string>
+    <string name="rate_limit">Rate limit reached. Try again later.</string>
+    <string name="input_hint">Message</string>
+    <string name="model_selector">Select model</string>
+</resources>

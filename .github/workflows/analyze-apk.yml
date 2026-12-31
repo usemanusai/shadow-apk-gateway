@@ -96,3 +96,41 @@ jobs:
           path: artifacts/
           if-no-files-found: warn
           retention-days: 30
+
+  uichat-static:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Compile static runtime SKILL.md
+        run: |
+          python -m apps.runtime.src.cli compile tests/fixtures/ui/decompiled \
+            --from-decompiled --static-only --out skills
+
+      - name: Verify static runtime SKILL.md
+        run: |
+          python -m apps.runtime.src.cli verify skills/chat-android/SKILL.md --static-only
+
+      - name: Upload runtime SKILL.md
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk2skill-static-skill
+          path: skills/
+          if-no-files-found: error
+          retention-days: 30

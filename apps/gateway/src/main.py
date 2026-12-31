@@ -6,24 +6,30 @@ session management, job submission, audit inspection, and catalog diffing.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Annotated, Literal
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
+from apps.analyzer.src.ui_device import DeviceError, create_device
 from apps.gateway.src.audit import AuditLogger
 from apps.gateway.src.auth import AuthMiddleware
 from apps.gateway.src.executor import ExecutionRequest, Executor
-from apps.gateway.src.jobs import JobError, JobManager
-from apps.gateway.src.orchestrator import Orchestrator
+from apps.gateway.src.jobs import MAX_APK_DOWNLOAD_BYTES, JobError, JobManager
+from apps.gateway.src.orchestrator import Orchestrator, PipelineStage
 from apps.gateway.src.rate_limit import RateLimiter
 from apps.gateway.src.session import SessionManager, SessionStartRequest
+from apps.gateway.src.skill_compiler import verify_skill
+from apps.runtime.src.device_pool import DevicePool
+from apps.runtime.src.skill_registry import SkillRegistry
 from packages.core_schema.models.action_catalog import ActionCatalog
 from packages.openapi_gen.src.generator import (
     OpenAPIGenConfig,
@@ -44,21 +50,37 @@ _audit_logger = AuditLogger()
 _rate_limiter = RateLimiter()
 
 
+def _skills_dir() -> str:
+    """Resolve the skills directory from env or GATEWAY_DATA_DIR."""
+    configured = os.environ.get("GATEWAY_SKILLS_DIR")
+    if configured:
+        return configured
+    data_dir = os.environ.get("GATEWAY_DATA_DIR", "./data")
+    return str(Path(data_dir) / "skills")
+
+
+_skill_registry = SkillRegistry(_skills_dir())
+_device_pool = DevicePool()
+
+
 def _build_job_manager() -> JobManager:
     """Create the job manager wired to the gateway catalog store."""
     data_dir = os.environ.get("GATEWAY_DATA_DIR", "./data")
     orchestrator = Orchestrator(
         output_base_dir=str(Path(data_dir) / "output"),
         on_catalog_ready=lambda catalog: load_catalog(catalog),
+        skills_dir=_skills_dir(),
+        on_skill_ready=lambda _spec: _skill_registry.reload(),
     )
     return JobManager(orchestrator=orchestrator, data_dir=data_dir)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Application lifespan: load catalogs on startup, release resources on shutdown."""
+    """Application lifespan: load catalogs/skills on startup, release resources on shutdown."""
     await _auto_load_catalogs()
     _load_persisted_catalogs()
+    _skill_registry.load_all()
     try:
         yield
     finally:
@@ -83,6 +105,18 @@ app.add_middleware(
 
 # Auth middleware — activated only when GATEWAY_API_KEY is set
 app.add_middleware(AuthMiddleware)
+
+# Runtime OpenAI-compatible API (apk2skill) — mounted under /v1
+try:
+    from apps.runtime.src.rest_api import build_router as _build_runtime_router
+
+    app.include_router(_build_runtime_router(_skill_registry, _device_pool), prefix="/v1")
+except Exception as _exc:  # pragma: no cover - defensive
+    logger.warning("Runtime /v1 router unavailable: %s", _exc)
+
+    @app.api_route("/v1/{path:path}", methods=["GET", "POST"])
+    async def runtime_unavailable(path: str):
+        raise HTTPException(503, "Runtime API unavailable: install the [uichat] extra")
 
 
 async def _auto_load_catalogs() -> None:
@@ -419,6 +453,10 @@ class JobSubmitRequest(BaseModel):
     skip_review: bool = False
     webhook_url: str | None = None
     reference_har: str | None = None
+    profile: Literal["api", "uichat", "both"] = "api"
+    device_serial: str | None = None
+    vision_model: str | None = None
+    static_only: bool = False
 
 
 @app.post("/jobs")
@@ -428,14 +466,49 @@ async def submit_job(body: JobSubmitRequest):
         job = await _job_manager.submit(
             apk_path=body.apk_path,
             apk_url=body.apk_url,
-            skip_dynamic=body.skip_dynamic,
+            skip_dynamic=body.skip_dynamic or body.static_only,
             skip_review=body.skip_review,
             webhook_url=body.webhook_url,
             reference_har=body.reference_har,
+            profile=body.profile,
+            device_serial=body.device_serial,
+            vision_model=body.vision_model,
         )
     except JobError as exc:
         raise HTTPException(400, str(exc)) from exc
 
+    return {
+        "job_id": job.job_id,
+        "status": job.stage.value,
+        "message": "APK submitted for analysis",
+    }
+
+
+@app.post("/jobs/upload")
+async def upload_job(
+    apk_file: Annotated[UploadFile, File()],
+    profile: Annotated[str, Form()] = "api",
+    skip_dynamic: Annotated[bool, Form()] = False,
+    skip_review: Annotated[bool, Form()] = False,
+    webhook_url: Annotated[str | None, Form()] = None,
+    device_serial: Annotated[str | None, Form()] = None,
+    vision_model: Annotated[str | None, Form()] = None,
+):
+    """Upload an APK-family container and enqueue an analysis job."""
+    data = await apk_file.read(MAX_APK_DOWNLOAD_BYTES + 1)
+    try:
+        job = await _job_manager.submit_upload(
+            data,
+            apk_file.filename or "upload.apk",
+            profile=profile,
+            skip_dynamic=skip_dynamic,
+            skip_review=skip_review,
+            webhook_url=webhook_url,
+            device_serial=device_serial,
+            vision_model=vision_model,
+        )
+    except JobError as exc:
+        raise HTTPException(400, str(exc)) from exc
     return {
         "job_id": job.job_id,
         "status": job.stage.value,
@@ -458,6 +531,85 @@ async def get_job_status(job_id: str):
     return job.to_dict()
 
 
+@app.get("/jobs/{job_id}/result")
+async def get_job_result(job_id: str):
+    """Get a browser-compatible job result payload."""
+    try:
+        return _job_manager.result(job_id)
+    except JobError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@app.get("/jobs/{job_id}/events")
+async def get_job_events(job_id: str):
+    """Stream job stage transitions as Server-Sent Events."""
+    job = _job_manager.get(job_id)
+    if job is None:
+        raise HTTPException(404, f"Job {job_id} not found")
+
+    async def event_stream():
+        queue = _job_manager.subscribe_events(job_id)
+        try:
+            if job.stage in (PipelineStage.COMPLETE, PipelineStage.FAILED):
+                payload = {
+                    "event": "complete" if job.stage == PipelineStage.COMPLETE else "failed",
+                    "job_id": job.job_id,
+                    "stage": job.stage.value,
+                    "progress": job.progress,
+                    "error": job.error,
+                    "skill_id": job.skill_id,
+                    "skill_path": job.skill_path,
+                }
+                yield f"data: {json.dumps(payload)}\n\n"
+                yield "event: done\ndata: {}\n\n"
+                return
+            while True:
+                try:
+                    payload = await asyncio.wait_for(queue.get(), timeout=15.0)
+                except TimeoutError:
+                    yield ": keep-alive\n\n"
+                    continue
+                yield f"data: {json.dumps(payload)}\n\n"
+                if payload.get("event") in ("complete", "failed"):
+                    yield "event: done\ndata: {}\n\n"
+                    return
+        finally:
+            _job_manager.unsubscribe_events(job_id, queue)
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.get("/jobs/{job_id}/log")
+async def get_job_log(job_id: str):
+    """Get the captured log for a job."""
+    job = _job_manager.get(job_id)
+    if job is None:
+        raise HTTPException(404, f"Job {job_id} not found")
+    return Response(content=_job_manager.get_log(job_id), media_type="text/plain")
+
+
+@app.get("/jobs/{job_id}/artifact")
+async def get_job_artifact(job_id: str):
+    """Download a ZIP archive of the job's output directory."""
+    try:
+        data = _job_manager.artifact_zip(job_id)
+    except JobError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return Response(
+        content=data,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{job_id}.zip"'},
+    )
+
+
 @app.delete("/jobs/{job_id}")
 async def cancel_job(job_id: str):
     """Cancel a running job."""
@@ -466,6 +618,67 @@ async def cancel_job(job_id: str):
         raise HTTPException(404, f"Job {job_id} not found")
     cancelled = await _job_manager.cancel(job_id)
     return {"job_id": job_id, "cancelled": cancelled, "status": job.stage.value}
+
+
+# === Skill Routes (apk2skill) ===
+
+
+@app.get("/skills")
+async def list_skills():
+    """List compiled runtime skills."""
+    return _skill_registry.list()
+
+
+@app.get("/skills/{skill_id}")
+async def get_skill(skill_id: str):
+    """Get a compiled SkillSpec as JSON."""
+    spec = _skill_registry.get(skill_id)
+    if spec is None:
+        raise HTTPException(404, f"Skill {skill_id} not found")
+    return spec.model_dump(mode="json")
+
+
+@app.get("/skills/{skill_id}/skill.md")
+async def get_skill_markdown(skill_id: str):
+    """Get the raw SKILL.md for a compiled runtime skill."""
+    markdown = _skill_registry.markdown(skill_id)
+    if markdown is None:
+        raise HTTPException(404, f"Skill {skill_id} not found")
+    return Response(content=markdown, media_type="text/markdown")
+
+
+@app.get("/apps/{app_id}/skill.md")
+async def get_app_skill_markdown(app_id: str):
+    """Resolve an app's package name to its compiled runtime SKILL.md."""
+    catalog = _get_catalog(app_id)
+    spec = _skill_registry.resolve_by_package(catalog.package_name)
+    if spec is None:
+        raise HTTPException(404, f"No runtime skill compiled for app {app_id}")
+    markdown = _skill_registry.markdown(spec.frontmatter.skill_id)
+    if markdown is None:
+        raise HTTPException(404, f"No runtime skill compiled for app {app_id}")
+    return Response(content=markdown, media_type="text/markdown")
+
+
+class VerifySkillRequest(BaseModel):
+    static_only: bool = True
+    device_serial: str | None = None
+
+
+@app.post("/skills/{skill_id}/verify")
+async def verify_skill_route(skill_id: str, body: VerifySkillRequest):
+    """Verify a compiled skill statically or against a live device."""
+    spec = _skill_registry.get(skill_id)
+    if spec is None:
+        raise HTTPException(404, f"Skill {skill_id} not found")
+    device = None
+    if not body.static_only:
+        try:
+            device = create_device(body.device_serial)
+        except DeviceError as exc:
+            raise HTTPException(503, str(exc)) from exc
+    report = verify_skill(spec, device, static_only=body.static_only or device is None)
+    return report.to_dict()
 
 
 # === Helpers ===
