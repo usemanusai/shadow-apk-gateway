@@ -29,12 +29,22 @@ const HOP_BY_HOP = new Set([
 async function proxy(req: NextRequest, path: string[]): Promise<Response> {
   const search = req.nextUrl.search;
   const target = `${gatewayBase()}/api/${path.map(encodeURIComponent).join("/")}${search}`;
+  const isAuthPath = path[0] === "auth";
+  const authRequired = process.env.GATEWAY_AUTH_REQUIRED === "true";
+  if (authRequired && !isAuthPath && !req.cookies.get("shadow_session")?.value) {
+    return Response.json(
+      { error: "unauthorized", detail: "Admin login required. Sign in at /login." },
+      { status: 401 },
+    );
+  }
   const headers = new Headers();
   req.headers.forEach((value, key) => {
     if (!HOP_BY_HOP.has(key.toLowerCase())) headers.set(key, value);
   });
   const operatorKey = process.env.GATEWAY_API_KEY?.trim();
-  if (operatorKey && !headers.has("x-api-key")) headers.set("x-api-key", operatorKey);
+  if (operatorKey && !isAuthPath && !authRequired && !headers.has("x-api-key")) {
+    headers.set("x-api-key", operatorKey);
+  }
   const init: RequestInit = {
     method: req.method,
     headers,
