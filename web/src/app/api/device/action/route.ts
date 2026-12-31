@@ -55,6 +55,31 @@ function audit(rt: ReturnType<typeof getPhoneRuntime>, type: string, summary: st
   void rt;
 }
 
+function decodeXmlEntities(value: string): string {
+  return value
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+}
+
+function extractUiText(xml: string, focusedOnly: boolean): string {
+  const nodes = xml.match(/<node\b[^>]*>/g) ?? [];
+  const out: string[] = [];
+  for (const node of nodes) {
+    const focused = /\bfocused="true"/.test(node);
+    if (focusedOnly && !focused) continue;
+    const textMatch = node.match(/\btext="([^"]*)"/);
+    const descMatch = node.match(/\bcontent-desc="([^"]*)"/);
+    const text = decodeXmlEntities(textMatch?.[1] ?? "").trim();
+    const desc = decodeXmlEntities(descMatch?.[1] ?? "").trim();
+    if (text) out.push(text);
+    else if (!focusedOnly && desc) out.push(desc);
+  }
+  return out.join("\n");
+}
+
 function clampPct(v: number | undefined): number | null {
   const n = Number(v);
   if (!Number.isFinite(n) || n < 0 || n > 100) return null;
@@ -107,6 +132,18 @@ export async function POST(req: Request) {
       case "enter": {
         await rt.userEnter();
         return NextResponse.json({ ok: true });
+      }
+      case "clipboard_paste": {
+        const text = String(body.text ?? "").slice(0, 4_000);
+        if (!text) return NextResponse.json({ error: "text required" }, { status: 400 });
+        await rt.userType(text);
+        return NextResponse.json({ ok: true });
+      }
+      case "clipboard_copy": {
+        const xml = await rt.uiDump();
+        const focused = extractUiText(xml, true);
+        const all = extractUiText(xml, false);
+        return NextResponse.json({ ok: true, text: focused || all });
       }
 
       // ── Apps (real launches / stops) ──

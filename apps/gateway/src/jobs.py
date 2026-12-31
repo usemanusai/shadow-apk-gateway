@@ -308,6 +308,22 @@ class JobManager:
             "verification": verification,
         }
 
+    def artifact_file(self, job_id: str, relative_path: str) -> Path:
+        """Resolve one artifact file inside the job output directory."""
+        job = self.get(job_id)
+        if job is None:
+            raise JobError(f"Job {job_id} not found")
+        output_dir = Path(job.output_dir) if job.output_dir else None
+        if output_dir is None or not output_dir.is_dir():
+            raise JobError(f"No artifacts available for job {job_id}")
+        root = output_dir.resolve()
+        candidate = (root / relative_path).resolve()
+        if candidate != root and root not in candidate.parents:
+            raise JobError("Artifact path escapes the job output directory")
+        if not candidate.is_file():
+            raise JobError(f"Artifact not found: {relative_path}")
+        return candidate
+
     def artifact_zip(self, job_id: str) -> bytes:
         """Return a ZIP archive of the job's output directory."""
         job = self.get(job_id)

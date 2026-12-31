@@ -159,8 +159,13 @@ class AdbDevice:
         return result.stdout.decode("utf-8", errors="replace")
 
     def dump_hierarchy(self) -> str:
-        self._run(["shell", "uiautomator", "dump", "/sdcard/window_dump.xml"], timeout=30)
-        return str(self._run(["exec-out", "cat", "/sdcard/window_dump.xml"], timeout=30))
+        path = "/sdcard/window_dump.xml"
+        try:
+            self._run(["shell", "uiautomator", "dump", path], timeout=60)
+        except DeviceError:
+            path = "/sdcard/window_dump_comp.xml"
+            self._run(["shell", "uiautomator", "dump", "--compressed", path], timeout=60)
+        return str(self._run(["exec-out", "cat", path], timeout=30))
 
     def screenshot(self, path: str) -> str:
         data = self._run(["exec-out", "screencap", "-p"], timeout=30, binary=True)
@@ -189,9 +194,12 @@ class AdbDevice:
 
     def get_clipboard(self) -> str:
         try:
-            return str(self._run(["shell", "cmd", "clipboard", "get-text"])).strip()
+            value = str(self._run(["shell", "cmd", "clipboard", "get-text"])).strip()
         except DeviceError:
             return ""
+        if "No shell command implementation" in value:
+            return ""
+        return value
 
     def press(self, key: str) -> None:
         self._run(["shell", "input", "keyevent", key])

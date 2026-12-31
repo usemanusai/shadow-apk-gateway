@@ -268,20 +268,37 @@ class UIProber:
         if copy_selectors and completed_snapshot is not None:
             copy_node = self._find_by_selectors(completed_snapshot.nodes, copy_selectors)
             if copy_node is not None:
-                sentinel = f"__APK2SKILL_SENTINEL_{uuid.uuid4().hex}__"
-                copied = ""
-                if self._set_clipboard(sentinel) and self.device.get_clipboard() == sentinel:
-                    self._tap_node(copy_node)
-                    deadline = self._clock() + self.config.copy_verify_timeout_ms / 1000
-                    while self._clock() <= deadline:
-                        await self._sleep(0.15)
-                        copied = self.device.get_clipboard()
-                        if copied and copied != sentinel and not copied.startswith(sentinel):
-                            break
-                if copied and copied != sentinel and not copied.startswith(sentinel):
-                    findings.notes.append("copy_verified")
-                else:
-                    findings.notes.append("copy_unverified")
+                before_texts = {
+                    (n.text or "").strip()
+                    for n in completed_snapshot.nodes
+                    if (n.text or "").strip()
+                }
+                try:
+                    before_clipboard = (self.device.get_clipboard() or "").strip()
+                except Exception:
+                    before_clipboard = ""
+                self._tap_node(copy_node)
+                await self._sleep(0.4)
+                after_copy = await self._snapshot(snap_dir, "04b_after_copy", save=False)
+                new_texts = [
+                    (n.text or "").strip()
+                    for n in after_copy.nodes
+                    if (n.text or "").strip()
+                    and (n.text or "").strip() not in before_texts
+                ]
+                verified = any(
+                    token in text.lower()
+                    for text in new_texts
+                    for token in ("copied", "clipboard")
+                )
+                if not verified:
+                    try:
+                        after_clipboard = (self.device.get_clipboard() or "").strip()
+                    except Exception:
+                        after_clipboard = ""
+                    if after_clipboard and after_clipboard != before_clipboard:
+                        verified = True
+                findings.notes.append("copy_verified" if verified else "copy_unverified")
 
         # Probe 5 — stop verification
         findings.probes_run.append("probe_5_stop_verify")
@@ -414,10 +431,7 @@ class UIProber:
         return True
 
     def _paste_text(self, text: str) -> None:
-        if self._set_clipboard(text):
-            self.device.press("KEYCODE_PASTE")
-        else:
-            self.device.input_text(text)
+        self.device.input_text(text)
 
     def _save_findings(self, out_dir: Path, findings: DynamicFindings) -> None:
         (out_dir / "ui_dynamic_findings.json").write_text(

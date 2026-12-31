@@ -742,9 +742,11 @@ Auth API endpoints:
 
 Dynamic UI probing runs against a real ADB device. The deployment includes a clone of the cloud Aether AI Phone:
 
-- **Container** — `shadow-aether-phone` runs `aether-phone:golden` with the cloned data directory `/opt/shadow-aether-phone-data`, privileged binder/KVM access, and ADB published on `127.0.0.1:17356` (model `V2247`, Android 13).
+- **Container** — `shadow-aether-phone` runs `aether-phone:shadow-clone` with the cloned data directory `/opt/shadow-aether-phone-data`, privileged binder/KVM access, and ADB published on `127.0.0.1:17356` (model `V2247`, Android 13).
+- **Parity** — root (`su -c id` → `uid=0(root)`), Magisk Kitsune 31.0, the full module set, Zygisk Next, Vector (`VectorZygiskBridge`), and disabled LSPosed match the original. The existing `/data/adb/spoof_vivo_v2247.sh` is wired into boot via `/data/adb/service.d/spoof_vivo_v2247.sh`, and the mimicry profile/watchdog is synced so `ro.debuggable=0`, `ro.adb.secure=1`, the V2247 build fingerprint, `ro.hardware=mt6769`, and the Vodafone telephony props persist across reboots.
 - **ROM** — `ShadowOS-ROM-v1.zip` and `shadow-os-v1-prod.json` are built from the AetherOS v4 Magisk-module overlay with rebranded `shadow-*` modules, service scripts, and documentation. Reproduce with `scripts/build-shadowos-rom.sh [source-rom.zip] [output-dir]`.
 - **Gateway wiring** — `GATEWAY_RUNTIME_DEVICE=127.0.0.1:17356` and `GATEWAY_ADB_PATH=/usr/bin/adb`. `resolve_adb_path()` checks `GATEWAY_ADB_PATH`/`ADB_PATH`, `ANDROID_HOME`/`ANDROID_SDK_ROOT`, `PATH`, and common Windows/Linux SDK locations, so dynamic UI probing no longer fails with “adb not found”.
+- **Live capture** — `uichat` and `both` jobs run an `aether_capture` stage against the live 11-server, 223-tool Aether APK Lab MCP daemon at `http://127.0.0.1:8793`; see [docs/aether-capture-parity.md](docs/aether-capture-parity.md) for the full stage and artifact list.
 
 ### Public deployment
 
@@ -756,7 +758,8 @@ The Pipeline view is wired to the real apk2skill pipeline in the Python gateway 
 
 - **Real upload** — the selected `.apk` is posted as multipart form data to `POST /api/jobs` (field `apk`), together with `profile` (`api` | `uichat` | `both`), `skip_dynamic`, `skip_review`, optional `device_serial`, `vision_model` and `webhook_url`.
 - **Live progress** — socket.io (`pipeline-ws`, port 17303) pushes snapshots/progress/log/finished frames; the expanded job also subscribes to the gateway SSE stream (`GET /api/jobs/{id}/events`), with 1.5 s polling as a fallback.
-- **Artifacts** — completed jobs expose `skillId`, `verified`, `verifiedDynamically`, `needsHuman`, `warnings`, `elapsedSeconds`, `outputKind`, `outputName` and direct links to `SKILL.md`, `skill.json`, the artifact ZIP, `job.log` and the full result JSON.
+- **Aether live capture** — before dynamic probing, `aether_capture` stages the APK, installs and launches it on the live clone, and records `device_info`, `package_info`, `foreground`, `ui_dump`, `screenshot`, `screen_record`, `logcat`, `static_analysis`, `frida_messages`, optional `proxy_flows`, and `aether_capture.json` under `<job output>/aether_capture/`.
+- **Artifacts** — completed jobs expose `skillId`, `verified`, `verifiedDynamically`, `needsHuman`, `warnings`, `elapsedSeconds`, `outputKind`, `outputName`, `aetherCapturePath`, `aetherCaptureOk`, and `aetherCapture` with `artifact_relpaths`, plus direct links to `SKILL.md`, `skill.json`, the artifact ZIP, `job.log`, the full result JSON, and every live capture artifact.
 - **Runtime Skills view** — lists every compiled skill from `GET /api/skills`, runs static verification (`POST /api/skills/{id}/verify`), opens the MCP setup dialog (`GET /api/skills/{id}/mcp`) and links to the matching app catalog.
 - **MCP setup** — the dialog renders the real `apk2skill serve-mcp` config and setup guide for the 8 runtime tools (`list_available_apps`, `get_app_state`, `new_chat`, `send_prompt`, `stop_generation`, `get_latest_response`, `select_model`, `attach_file`).
 
@@ -771,6 +774,7 @@ Console API endpoints used by the UI:
 | `GET` | `/api/jobs/{id}/events` | SSE stream (`stage`, `complete`, `failed`, `done`) |
 | `GET` | `/api/jobs/{id}/log` | Captured job log |
 | `GET` | `/api/jobs/{id}/artifact` | ZIP bundle of the job output |
+| `GET` | `/api/jobs/{id}/artifact/{path}` | One file from the job output directory |
 | `GET` | `/api/skills` | List compiled runtime skills |
 | `GET` | `/api/skills/{id}` | Skill spec JSON |
 | `GET` | `/api/skills/{id}/skill.md` | Raw `SKILL.md` |
@@ -916,6 +920,7 @@ apk2skill serve-api --skills-dir ./skills --host 0.0.0.0 --port 18474
 | `GET` | `/jobs/{id}/events` | SSE stream of job events |
 | `GET` | `/jobs/{id}/log` | Job log lines |
 | `GET` | `/jobs/{id}/artifact` | Artifact zip (includes `skills/<id>/SKILL.md`) |
+| `GET` | `/jobs/{id}/artifact/{file_path}` | One file from the job output directory (for example `aether_capture/screenshot.png`) |
 | `GET` | `/skills` | List compiled runtime skills |
 | `GET` | `/skills/{skill_id}` | Skill metadata and spec |
 | `GET` | `/skills/{skill_id}/skill.md` | Raw `SKILL.md` |

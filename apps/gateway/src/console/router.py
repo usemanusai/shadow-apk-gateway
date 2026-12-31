@@ -8,6 +8,7 @@ catalogs, executor, audit trail, sessions, jobs and the console SQLite store.
 from __future__ import annotations
 
 import json
+import mimetypes
 import os
 import re
 import time
@@ -21,7 +22,7 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 from cryptography.fernet import Fernet
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
 from apps.gateway.src.audit import AuditLogger
 from apps.gateway.src.console import auth as auth_mod
@@ -2126,6 +2127,13 @@ class ConsoleService:
         except JobError:
             return None
 
+    def job_artifact_file(self, job_id: str, relative_path: str) -> Path | None:
+        """Return one file from a job output directory, or None when unavailable."""
+        try:
+            return self.deps.job_manager.artifact_file(job_id, relative_path)
+        except (JobError, ValueError):
+            return None
+
     # ── Runtime skills (apk2skill) ───────────────────────────────────────
 
     def _skill_registry(self) -> Any:
@@ -3209,6 +3217,14 @@ def build_console_router(deps: ConsoleDeps) -> APIRouter:
             media_type="application/zip",
             headers={"Content-Disposition": f'attachment; filename="{job_id}.zip"'},
         )
+
+    @router.get("/jobs/{job_id}/artifact/{file_path:path}")
+    async def get_job_artifact_file(job_id: str, file_path: str):
+        path = service.job_artifact_file(job_id, file_path)
+        if path is None or not path.is_file():
+            return JSONResponse(status_code=404, content={"error": "artifact_not_found"})
+        media_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        return FileResponse(path, media_type=media_type, filename=path.name)
 
     @router.get("/skills")
     async def list_skills():

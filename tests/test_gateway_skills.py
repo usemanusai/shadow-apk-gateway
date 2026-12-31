@@ -63,6 +63,9 @@ def _dynamic_findings() -> DynamicFindings:
 class FixtureOrchestrator(Orchestrator):
     """Orchestrator that ingests the pre-decompiled UI fixture."""
 
+    async def _aether_capture(self, job, manifest):
+        return None
+
     async def _ingest(self, job: PipelineJob) -> dict:
         manifest = ingest_from_decompiled(str(DECOMPILED_FIXTURE))
         manifest_path = Path(job.output_dir) / "manifest.json"
@@ -74,6 +77,9 @@ class FixtureOrchestrator(Orchestrator):
 
 class FakeOrchestrator(Orchestrator):
     """Orchestrator that skips APK ingestion and produces a synthetic catalog."""
+
+    async def _aether_capture(self, job, manifest):
+        return None
 
     async def _ingest(self, job: PipelineJob) -> dict:
         return {

@@ -519,3 +519,71 @@ class CADDY,TUNNEL,UNITS verified;
 - **Verification:** `pytest tests/ -q` → 495 passed; `ruff check` clean; server `pnpm build` succeeded; public `https://shadow-apk-gateway.zero-api.dev` verified (login page 200, auth status 200, unauthenticated API 401, unauthenticated page redirect, wrong login 401); server E2E auth script verified setup/login/session/logout/re-login; real `uichat` job on `127.0.0.1:17356` completed with no warnings and produced dynamic UI findings and snapshots.
 - **Open items:** the production admin password/TOTP entry is the existing Aether `admin_totp.json` copied to `/opt/shadow-apk-gateway/data/auth.json`; the operator should sign in with the existing Aether credentials and rotate the password/2FA from the session menu if desired. The new branch `capy/admin-auth-aether-rom` is pushed and PR #5 is open.
 - [x] 7.9 Reproducible ROM build: added `scripts/build-shadowos-rom.sh` (parameterized source ROM + output dir), verified it rebuilds `ShadowOS-ROM-v1.zip` and `shadow-os-v1-prod.json` on the server, and documented the command in README.
+
+
+---
+
+### Section 8: Aether AI Phone Parity and Live Capture Pipeline Integration (Completed: 2026-12-31 13:20)
+
+- [x] 8.1 Clone parity audit: compared Magisk modules, boot scripts, system properties, and SELinux xattrs between `vcloud-phone` (127.0.0.1:5556) and `shadow-aether-phone` (127.0.0.1:17356); restored the clone's Magisk init files/xattrs so `magiskd` starts at boot and `su -c id` returns `uid=0(root)`.
+- [x] 8.2 Persistent identity parity: wired the existing `/data/adb/spoof_vivo_v2247.sh` into boot via `/data/adb/service.d/spoof_vivo_v2247.sh`, synced the mimicry `active.json` profile from the original, and added the mimicry module `service.sh` so the existing clock/injector watchdog starts at boot. Reboot verification matched `ro.debuggable=0`, `ro.adb.secure=1`, V2247 build fingerprint/description, `ro.hardware=mt6769`, and Vodafone telephony props.
+- [x] 8.3 Zygisk/Vector/LSPosed verification: confirmed Zygisk Next and Vector (`VectorZygiskBridge`) are active after reboot and LSPosed remains disabled on both phones.
+- [x] 8.4 Live capture module: added `apps/analyzer/src/aether_capture.py` using the existing live Aether APK Lab MCP daemon at `http://127.0.0.1:8793` (11 servers, 223 tools) for staging, install, launch, screen recording, package info, UI dump with compressed fallback, screenshot, logcat, static analysis, Frida spawn/scripts/messages/detach, and optional proxy flow capture.
+- [x] 8.5 Gateway pipeline wiring: added `PipelineStage.AETHER_CAPTURE`, job fields `aether_capture_path`/`aether_capture_ok`/`aether_capture`, default device serial resolution, and `GET /jobs/{job_id}/artifact/{file_path}`; `uichat` and `both` profiles now run live capture before dynamic probing.
+- [x] 8.6 Console wiring: exposed capture fields in the job DTO, added `GET /api/jobs/{job_id}/artifact/{file_path}`, updated the Pipeline view with live capture status and artifact links, fixed `PhoneFrame` object-contain pointer mapping, and added clipboard paste/copy actions and PhoneView buttons.
+- [x] 8.7 Verification: `pytest -q` in the service venv → 509 passed; `ruff check` clean; `npm run typecheck` and `npm run build` clean; live `both` job on `dev.zeroapi.openproxyai` produced `aether_capture/` artifacts (`device_info`, `package_info`, `foreground`, `ui_dump`, `screenshot`, `screen_record`, `logcat`, `static_analysis`, `frida_messages`, `aether_capture.json`) with `aether_capture_ok=true`; artifact downloads returned HTTP 200; live Settings tap/text test confirmed pointer mapping and text input.
+- [x] 8.8 Documentation: added `docs/aether-capture-parity.md` and updated `README.md` with clone parity, live capture, artifact endpoints, and console input parity.
+
+#### Architectural Integration Diagram — Section 8
+
+```mermaid
+flowchart TB
+classDef existing fill:#1e293b,stroke:#64748b,color:#f8fafc,stroke-width:1px;
+classDef added fill:#065f46,stroke:#10b981,color:#ecfdf5,stroke-width:2px;
+classDef verified fill:#7c2d12,stroke:#f97316,color:#fff7ed,stroke-width:2px;
+subgraph Existing_Live_Stack ["Existing Live Aether Stack Reused"]
+  MCP["Aether APK Lab MCP daemon 8793 with 11 servers and 223 tools"];
+  SPOOF["/data/adb/spoof_vivo_v2247.sh identity script"];
+  MIMIC["mimicry_module clock_interval and injector"];
+  MAGISK["Magisk Kitsune 31.0 with Zygisk Next and Vector"];
+end
+subgraph Added_Gateway ["Added Gateway Capture Integration"]
+  CAP["apps/analyzer/src/aether_capture.py"];
+  ORCH["orchestrator.py AETHER_CAPTURE stage"];
+  ART["main.py artifact file endpoint"];
+  DTO["console/dto.py capture fields"];
+  CONSOLE["console/router.py artifact file route"];
+end
+subgraph Added_Console ["Added Console Input and Capture UI"]
+  FRAME["PhoneFrame.tsx object-contain pointer mapping"];
+  ACTIONS["device action route clipboard_paste and clipboard_copy"];
+  PHONE["PhoneView.tsx clipboard buttons"];
+  PIPE["PipelineView.tsx live capture badge and artifact links"];
+end
+subgraph Added_Parity ["Added Clone Boot Parity"]
+  BOOTSPOOF["/data/adb/service.d/spoof_vivo_v2247.sh"];
+  MODSVC["mimicry_module/service.sh"];
+  XATTR["Magisk init files and SELinux xattrs"];
+end
+MCP -->|"called by"| CAP;
+CAP -->|"runs inside"| ORCH;
+ORCH -->|"persists artifacts for"| ART;
+ART -->|"served through"| CONSOLE;
+ORCH -->|"reported by"| DTO;
+DTO -->|"rendered by"| PIPE;
+FRAME -->|"sends taps to"| ACTIONS;
+ACTIONS -->|"drives device service"| PHONE;
+SPOOF -->|"invoked at boot by"| BOOTSPOOF;
+MIMIC -->|"started at boot by"| MODSVC;
+XATTR -->|"enables"| MAGISK;
+MAGISK -->|"runs"| SPOOF;
+class MCP,SPOOF,MIMIC,MAGISK existing;
+class CAP,ORCH,ART,DTO,CONSOLE,FRAME,ACTIONS,PHONE,PIPE,BOOTSPOOF,MODSVC,XATTR added;
+class ORCH,ART,DTO,CONSOLE,PIPE verified;
+```
+
+#### Section 8 Review Summary
+
+- **Existing Code Reused (95% Rule):** reused the live Aether APK Lab MCP daemon, the existing `spoof_vivo_v2247.sh` identity script, the existing mimicry module scripts/profile, the existing `PipelineJob`/`JobManager`/`orchestrator` pipeline, the existing console DTO/router, and the existing PhoneFrame/PhoneView/device-action components.
+- **Verification:** `pytest -q` → 509 passed; `ruff check` clean; `npm run typecheck` and `npm run build` clean; live `both` job completed with `aether_capture_ok=true` and all capture artifacts; artifact endpoints returned HTTP 200; clone reboot verified root, Magisk, Zygisk/Vector, and persistent identity/telephony props.
+- **Open items:** the test APK `dev.zeroapi.openproxyai` launches a Firefox custom tab, so the UI prober pauses at the browser surface and `verified_dynamically` remains false for that wrapper; a native AI-chat APK will exercise Probes 1–6. Proxy capture is enabled on port 18891 but recorded zero flows for the browser wrapper.

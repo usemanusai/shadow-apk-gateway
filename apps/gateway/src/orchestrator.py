@@ -49,6 +49,7 @@ class PipelineStage(StrEnum):
     REVIEWING = "reviewing"
     REPLAYING = "replaying"
     UI_STATIC_ANALYSIS = "ui_static_analysis"
+    AETHER_CAPTURE = "aether_capture"
     UI_DYNAMIC_PROBING = "ui_dynamic_probing"
     SKILL_COMPILING = "skill_compiling"
     COMPLETE = "complete"
@@ -88,6 +89,9 @@ class PipelineJob:
     needs_human: bool = False
     verified_dynamically: bool = False
     skill_verified: bool = False
+    aether_capture_path: str | None = None
+    aether_capture_ok: bool = False
+    aether_capture: dict[str, Any] | None = None
     warnings: list[str] = field(default_factory=list)
 
     @property
@@ -122,6 +126,9 @@ class PipelineJob:
             "needs_human": self.needs_human,
             "verified_dynamically": self.verified_dynamically,
             "skill_verified": self.skill_verified,
+            "aether_capture_path": self.aether_capture_path,
+            "aether_capture_ok": self.aether_capture_ok,
+            "aether_capture": self.aether_capture,
             "warnings": list(self.warnings),
         }
 
@@ -160,6 +167,9 @@ class PipelineJob:
             needs_human=bool(data.get("needs_human", False)),
             verified_dynamically=bool(data.get("verified_dynamically", False)),
             skill_verified=bool(data.get("skill_verified", False)),
+            aether_capture_path=data.get("aether_capture_path"),
+            aether_capture_ok=bool(data.get("aether_capture_ok", False)),
+            aether_capture=data.get("aether_capture"),
             warnings=list(data.get("warnings", []) or []),
         )
 
@@ -427,6 +437,12 @@ class Orchestrator:
                 await self._emit(job, "stage")
 
                 if not skip_dynamic:
+                    job.stage = PipelineStage.AETHER_CAPTURE
+                    logger.info("[%s] Aether live capture", job.job_id)
+                    await self._aether_capture(job, manifest)
+                    job.progress = base + 0.50 * span
+                    await self._emit(job, "stage")
+
                     job.stage = PipelineStage.UI_DYNAMIC_PROBING
                     logger.info("[%s] UI dynamic probing", job.job_id)
                     dynamic_findings = await self._ui_dynamic_probing(
@@ -478,6 +494,39 @@ class Orchestrator:
         candidates_path.write_text(candidates.model_dump_json(indent=2), encoding="utf-8")
         return candidates
 
+    async def _aether_capture(self, job: PipelineJob, manifest: dict):
+        """Run the live Aether AI Phone capture stack for an uploaded APK."""
+        from apps.analyzer.src.aether_capture import AetherCapture, AetherCaptureConfig
+        from apps.analyzer.src.ui_device import default_serial
+
+        serial = (
+            job.device_serial
+            or os.environ.get("AETHER_DEVICE_SERIAL", "").strip()
+            or os.environ.get("GATEWAY_RUNTIME_DEVICE", "").strip()
+            or default_serial()
+        )
+        if not serial:
+            job.warnings.append("Aether capture skipped: no live Android device available")
+            return None
+        job.device_serial = serial
+        capture = AetherCapture(AetherCaptureConfig(device_serial=serial))
+        result = await capture.run(
+            job.apk_path,
+            manifest.get("package_name", "unknown"),
+            job.output_dir,
+            launcher_activity=manifest.get("launcher_activity"),
+            device_serial=serial,
+        )
+        job.aether_capture = result.to_dict()
+        job.aether_capture_ok = bool(result.ok)
+        job.aether_capture_path = str(
+            Path(job.output_dir) / "aether_capture" / "aether_capture.json"
+        )
+        for warning in result.warnings:
+            if warning not in job.warnings:
+                job.warnings.append(warning)
+        return result
+
     async def _ui_dynamic_probing(self, job: PipelineJob, manifest: dict, static_candidates):
         """Run Probes 1-6 against a device/emulator and return DynamicFindings."""
         if self._ui_prober_runner is not None:
@@ -487,12 +536,21 @@ class Orchestrator:
 
         manifest_obj = IngestManifest.model_validate(manifest)
 
-        if job.device_serial:
+        from apps.analyzer.src.ui_device import default_serial
+
+        serial = (
+            job.device_serial
+            or os.environ.get("AETHER_DEVICE_SERIAL", "").strip()
+            or os.environ.get("GATEWAY_RUNTIME_DEVICE", "").strip()
+            or default_serial()
+        )
+        if serial:
+            job.device_serial = serial
             from apps.analyzer.src.ui_device import AdbDevice
             from apps.analyzer.src.ui_prober import UIProber
 
             try:
-                device = AdbDevice(job.device_serial)
+                device = AdbDevice(serial)
                 prober = UIProber(device)
                 findings = await prober.run(
                     manifest_obj, static_candidates, job.output_dir, apk_path=job.apk_path

@@ -72,24 +72,43 @@ export function PhoneFrame({
   const agentLive = lastAgent && Date.now() - lastAgent.at < 4_000;
   const stage = STAGE_COPY[device?.state ?? "absent"] ?? STAGE_COPY.absent;
 
+  /** Map a pointer event onto the actual object-contain video content rect. */
+  const mapPointer = (e: React.PointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const deviceAspect = (device?.screenW || 720) / (device?.screenH || 1280);
+    const rectAspect = rect.width / rect.height;
+    let contentW = rect.width;
+    let contentH = rect.height;
+    let offsetX = 0;
+    let offsetY = 0;
+    if (rectAspect > deviceAspect) {
+      contentW = rect.height * deviceAspect;
+      offsetX = (rect.width - contentW) / 2;
+    } else {
+      contentH = rect.width / deviceAspect;
+      offsetY = (rect.height - contentH) / 2;
+    }
+    const x = Math.min(100, Math.max(0, ((e.clientX - rect.left - offsetX) / contentW) * 100));
+    const y = Math.min(100, Math.max(0, ((e.clientY - rect.top - offsetY) / contentH) * 100));
+    return { x, y, rect };
+  };
+
   /** Pointer gesture → real tap or real swipe on the device. */
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
+    const { x, y, rect } = mapPointer(e);
     if (onPointerDebug) {
       // Exact offsets in the rendered canvas space (spec debug contract).
       onPointerDebug({ canvasX: e.clientX - rect.left, canvasY: e.clientY - rect.top, rectW: rect.width, rectH: rect.height });
     }
     if (!online) return;
-    touchState.current = { x: ((e.clientX - rect.left) / rect.width) * 100, y: ((e.clientY - rect.top) / rect.height) * 100, t: Date.now(), active: true };
+    touchState.current = { x, y, t: Date.now(), active: true };
   };
 
   const onPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     const st = touchState.current;
     touchState.current = null;
     if (!st?.active || !online) return;
-    const rect = e.currentTarget.getBoundingClientRect();
-    const x2 = ((e.clientX - rect.left) / rect.width) * 100;
-    const y2 = ((e.clientY - rect.top) / rect.height) * 100;
+    const { x: x2, y: y2 } = mapPointer(e);
     const dist = Math.hypot(x2 - st.x, y2 - st.y);
     const dt = Date.now() - st.t;
     if (dist < 2.2 && dt < 650) {

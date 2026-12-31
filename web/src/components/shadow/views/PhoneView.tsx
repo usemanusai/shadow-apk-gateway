@@ -62,6 +62,7 @@ export function PhoneView({ onNavigate }: { onNavigate?: (view: string) => void 
   const [runs, setRuns] = useState<RunLite[]>([]);
   const [catalog, setCatalog] = useState<Array<{ file: string; bytes: number; label: string; pkg?: string; blurb?: string }>>([]);
   const [kbd, setKbd] = useState("");
+  const [clipboardMsg, setClipboardMsg] = useState<string | null>(null);
   const [shellCmd, setShellCmd] = useState("");
   const [shellOut, setShellOut] = useState<string | null>(null);
   const [launching, setLaunching] = useState<string | null>(null);
@@ -181,6 +182,46 @@ export function PhoneView({ onNavigate }: { onNavigate?: (view: string) => void 
     setBusy("enter");
     await act({ type: "enter" });
     setBusy(null);
+  };
+
+  const pasteFromHost = async () => {
+    setBusy("paste");
+    try {
+      const hostText = await navigator.clipboard.readText().catch(() => "");
+      const text = (hostText || kbd).trim();
+      if (!text) {
+        setClipboardMsg("host clipboard is empty");
+        return;
+      }
+      await act({ type: "clipboard_paste", text });
+      setClipboardMsg(`pasted ${text.length} chars to phone`);
+    } catch (err) {
+      setClipboardMsg(err instanceof Error ? err.message : "paste failed");
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const copyFromPhone = async () => {
+    setBusy("copy");
+    try {
+      const res = await fetch("/api/device/action", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ type: "clipboard_copy" }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { ok?: boolean; text?: string; error?: string };
+      if (!data.ok || !data.text) {
+        setClipboardMsg(data.error ?? "no text found on screen");
+        return;
+      }
+      await navigator.clipboard.writeText(data.text);
+      setClipboardMsg(`copied ${data.text.length} chars from phone`);
+    } catch (err) {
+      setClipboardMsg(err instanceof Error ? err.message : "copy failed");
+    } finally {
+      setBusy(null);
+    }
   };
 
   const sendKey = async (key: string) => {
@@ -376,6 +417,15 @@ export function PhoneView({ onNavigate }: { onNavigate?: (view: string) => void 
                 ⏎
               </Button>
             </div>
+            <div className="mt-1.5 flex gap-1.5">
+              <Button size="sm" variant="outline" className="h-7 flex-1 border-zinc-700 text-[10px] text-zinc-300" disabled={!online || busy === "paste"} onClick={() => void pasteFromHost()}>
+                {busy === "paste" ? <Loader2 className="h-3 w-3 animate-spin" /> : "Paste host clipboard"}
+              </Button>
+              <Button size="sm" variant="outline" className="h-7 flex-1 border-zinc-700 text-[10px] text-zinc-300" disabled={!online || busy === "copy"} onClick={() => void copyFromPhone()}>
+                {busy === "copy" ? <Loader2 className="h-3 w-3 animate-spin" /> : "Copy focused text"}
+              </Button>
+            </div>
+            {clipboardMsg && <p className="mt-1 text-[10px] text-zinc-500">{clipboardMsg}</p>}
           </div>
 
           {/* On-device shell */}

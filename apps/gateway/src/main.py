@@ -624,6 +624,26 @@ async def get_job_artifact(job_id: str):
     )
 
 
+@app.get("/jobs/{job_id}/artifact/{file_path:path}")
+async def get_job_artifact_file(job_id: str, file_path: str):
+    """Serve one artifact file from the job's output directory."""
+    try:
+        path = _job_manager.artifact_file(job_id, file_path)
+    except JobError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    media_type = "application/octet-stream"
+    suffix = path.suffix.lower()
+    if suffix == ".png":
+        media_type = "image/png"
+    elif suffix == ".xml":
+        media_type = "application/xml"
+    elif suffix in (".json",):
+        media_type = "application/json"
+    elif suffix in (".txt", ".log"):
+        media_type = "text/plain; charset=utf-8"
+    return Response(content=path.read_bytes(), media_type=media_type)
+
+
 @app.delete("/jobs/{job_id}")
 async def cancel_job(job_id: str):
     """Cancel a running job."""
