@@ -66,3 +66,27 @@ def test_static_analysis_sources():
     assert "layout_node" in sources
     assert "dex_string" in sources
     assert "test_tag" in sources
+
+
+def test_static_analysis_preserves_android_namespace(tmp_path):
+    from packages.core_schema.models.ingest_manifest import IngestManifest
+
+    layout_dir = tmp_path / "res" / "layout"
+    layout_dir.mkdir(parents=True)
+    (layout_dir / "input.xml").write_text(
+        '<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android">'
+        '<EditText android:id="@android:id/input" android:hint="Message" />'
+        "</LinearLayout>",
+        encoding="utf-8",
+    )
+    manifest = IngestManifest(
+        apk_sha256="0" * 64,
+        package_name="com.example.chat",
+        decompiled_root=str(tmp_path),
+        res_dirs=[str(tmp_path / "res")],
+    )
+    candidates = run_ui_static_analysis(manifest)
+    input_values = [
+        c.value for c in candidates.candidates if c.role == ElementRole.INPUT_PROMPT
+    ]
+    assert "android:id/input" in input_values

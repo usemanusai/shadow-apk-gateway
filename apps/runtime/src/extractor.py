@@ -7,7 +7,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable
 
-from apps.analyzer.src.ui_device import UIDevice
+from apps.analyzer.src.ui_device import DeviceError, UIDevice
 from apps.analyzer.src.ui_diff import node_center, parse_hierarchy
 from apps.runtime.src.selector_resolver import SelectorResolver
 from packages.core_schema.models.skill_spec import SkillSpec
@@ -62,11 +62,18 @@ class ResponseExtractor:
         role_selectors = self.skill.selectors.get(ElementRole.ACTION_COPY_RESPONSE)
         if role_selectors is None:
             return ""
-        resolved = self.resolver.resolve(snapshot, role_selectors)
+        resolved = self.resolver.resolve(
+            snapshot, role_selectors, role=ElementRole.ACTION_COPY_RESPONSE
+        )
         if resolved is None:
             return ""
         sentinel = f"__APK2SKILL_SENTINEL_{uuid.uuid4().hex}__"
-        self.device.set_clipboard(sentinel)
+        try:
+            self.device.set_clipboard(sentinel)
+        except DeviceError:
+            return ""
+        if self.device.get_clipboard() != sentinel:
+            return ""
         x, y = node_center(resolved.node)
         self.device.tap(x, y)
         deadline = self._clock() + CLIPBOARD_TIMEOUT_S
@@ -81,7 +88,9 @@ class ResponseExtractor:
         role_selectors = self.skill.selectors.get(ElementRole.CONTAINER_LATEST_RESPONSE)
         if role_selectors is None:
             return ""
-        resolved = self.resolver.resolve(snapshot, role_selectors)
+        resolved = self.resolver.resolve(
+            snapshot, role_selectors, role=ElementRole.CONTAINER_LATEST_RESPONSE
+        )
         if resolved is None:
             return ""
         text = (resolved.node.text or "").strip()
@@ -101,7 +110,9 @@ class ResponseExtractor:
         if role_selectors is None:
             return ""
         snapshot = await self._snapshot()
-        resolved = self.resolver.resolve(snapshot, role_selectors)
+        resolved = self.resolver.resolve(
+            snapshot, role_selectors, role=ElementRole.CONTAINER_MESSAGE_LIST
+        )
         if resolved is None or resolved.node.bounds is None:
             return ""
         x1, y1, x2, y2 = resolved.node.bounds

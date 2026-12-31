@@ -18,12 +18,34 @@ class SkillRegistry:
         self._specs: dict[str, SkillSpec] = {}
         self._paths: dict[str, Path] = {}
         self._raw: dict[str, str] = {}
+        self._signature: tuple = ()
+
+    def _compute_signature(self) -> tuple:
+        if not self.skills_dir.is_dir():
+            return ()
+        entries = []
+        for skill_file in sorted(self.skills_dir.glob("*/SKILL.md")):
+            try:
+                stat = skill_file.stat()
+            except OSError:
+                continue
+            entries.append((str(skill_file), stat.st_mtime_ns, stat.st_size))
+        return tuple(entries)
+
+    def _refresh_if_changed(self) -> None:
+        try:
+            signature = self._compute_signature()
+        except OSError:
+            return
+        if signature != self._signature:
+            self.load_all()
 
     def load_all(self) -> int:
         """Load every ``*/SKILL.md`` under the skills directory."""
         self._specs.clear()
         self._paths.clear()
         self._raw.clear()
+        self._signature = self._compute_signature()
         if not self.skills_dir.is_dir():
             return 0
         loaded = 0
@@ -31,7 +53,7 @@ class SkillRegistry:
             try:
                 text = skill_file.read_text(encoding="utf-8")
                 spec = SkillSpec.from_markdown(text)
-            except (OSError, SkillSchemaError) as exc:
+            except (OSError, UnicodeDecodeError, SkillSchemaError) as exc:
                 logger.warning("Skipping invalid skill %s: %s", skill_file, exc)
                 continue
             skill_id = spec.frontmatter.skill_id
@@ -47,18 +69,22 @@ class SkillRegistry:
 
     def get(self, skill_id: str) -> SkillSpec | None:
         """Return a loaded SkillSpec by id."""
+        self._refresh_if_changed()
         return self._specs.get(skill_id)
 
     def markdown(self, skill_id: str) -> str | None:
         """Return the raw SKILL.md text for a skill."""
+        self._refresh_if_changed()
         return self._raw.get(skill_id)
 
     def path(self, skill_id: str) -> Path | None:
         """Return the SKILL.md path for a skill."""
+        self._refresh_if_changed()
         return self._paths.get(skill_id)
 
     def resolve_by_package(self, package_name: str) -> SkillSpec | None:
         """Return the skill compiled for *package_name*, if any."""
+        self._refresh_if_changed()
         for spec in self._specs.values():
             if spec.frontmatter.package_name == package_name:
                 return spec
@@ -66,6 +92,7 @@ class SkillRegistry:
 
     def list(self) -> list[dict]:
         """List loaded skills as serializable summaries."""
+        self._refresh_if_changed()
         return [
             {
                 "skill_id": spec.frontmatter.skill_id,

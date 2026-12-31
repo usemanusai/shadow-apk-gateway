@@ -104,7 +104,7 @@ def _normalize_resource_id(raw: str | None) -> str | None:
     if value.startswith("@id/"):
         return value[len("@id/") :]
     if value.startswith("@android:id/"):
-        return value[len("@android:id/") :]
+        return "android:id/" + value[len("@android:id/") :]
     return value or None
 
 

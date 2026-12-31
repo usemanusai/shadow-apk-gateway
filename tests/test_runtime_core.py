@@ -212,3 +212,102 @@ async def test_stream_watcher_error_banner():
     events = [event async for event in watcher.watch()]
     assert events[-1].type == "error"
     assert events[-1].finish_reason == "error"
+
+
+def _two_message_snapshot() -> UISnapshot:
+    xml_text = (
+        '<hierarchy rotation="0">'
+        '<node index="0" text="" resource-id="com.example.chat:id/message_list" '
+        'class="androidx.recyclerview.widget.RecyclerView" scrollable="true" '
+        'bounds="[0,0][1080,2000]">'
+        '<node index="0" text="Old answer" resource-id="com.example.chat:id/response" '
+        'class="android.widget.TextView" bounds="[0,100][1080,200]" />'
+        '<node index="1" text="New answer" resource-id="com.example.chat:id/response" '
+        'class="android.widget.TextView" bounds="[0,300][1080,400]" />'
+        "</node></hierarchy>"
+    )
+    nodes = parse_hierarchy(xml_text, 1080, 2400)
+    return UISnapshot(
+        snapshot_id="two-messages",
+        timestamp_ms=0,
+        screen_width=1080,
+        screen_height=2400,
+        nodes=nodes,
+    )
+
+
+def test_resolver_latest_response_uses_last_match():
+    from packages.core_schema.models.ui_taxonomy import ElementRole
+
+    resolver = SelectorResolver()
+    snapshot = _two_message_snapshot()
+    role = RoleSelectors(
+        selectors=[
+            SelectorCandidate(
+                type=SelectorType.RESOURCE_ID, value="com.example.chat:id/response"
+            )
+        ]
+    )
+    latest = resolver.resolve(snapshot, role, role=ElementRole.CONTAINER_LATEST_RESPONSE)
+    assert latest is not None
+    assert latest.node.text == "New answer"
+    first = resolver.resolve(snapshot, role)
+    assert first is not None
+    assert first.node.text == "Old answer"
+
+
+def test_resolver_xpath_second_root():
+    xml_text = (
+        '<hierarchy rotation="0">'
+        '<node index="0" text="first" resource-id="a:id/first" '
+        'class="android.widget.TextView" bounds="[0,0][100,100]" />'
+        '<node index="1" text="second" resource-id="a:id/second" '
+        'class="android.widget.TextView" bounds="[0,200][100,300]" />'
+        "</hierarchy>"
+    )
+    nodes = parse_hierarchy(xml_text, 1080, 2400)
+    snapshot = UISnapshot(
+        snapshot_id="two-roots", timestamp_ms=0, screen_width=1080, screen_height=2400, nodes=nodes
+    )
+    role = RoleSelectors(
+        selectors=[
+            SelectorCandidate(type=SelectorType.STRUCTURAL_XPATH, value="/node[2]")
+        ]
+    )
+    resolved = SelectorResolver().resolve(snapshot, role)
+    assert resolved is not None
+    assert resolved.node.resource_id == "a:id/second"
+
+
+@pytest.mark.asyncio
+async def test_extractor_skips_clipboard_when_write_fails():
+    from apps.analyzer.src.ui_device import DeviceError
+
+    class FailingClipboardDevice(FakeDevice):
+        def set_clipboard(self, text: str) -> None:
+            raise DeviceError("clipboard write failed")
+
+    device = FailingClipboardDevice(serial="fake", snapshots=[xml("completed")])
+    clock = FakeClock()
+    extractor = ResponseExtractor(
+        device, make_skill_spec(), sleep=clock.sleep, clock=clock.clock
+    )
+    text, method = await extractor.extract(_snapshot("completed"))
+    assert method == "dom_text"
+    assert text == "1. First\n2. Second\n3. Third"
+
+
+@pytest.mark.asyncio
+async def test_extractor_rejects_stale_clipboard_text():
+    class StaleClipboardDevice(FakeDevice):
+        def set_clipboard(self, text: str) -> None:
+            return None
+
+    device = StaleClipboardDevice(serial="fake", snapshots=[xml("completed")], clipboard="old")
+    clock = FakeClock()
+    extractor = ResponseExtractor(
+        device, make_skill_spec(), sleep=clock.sleep, clock=clock.clock
+    )
+    text, method = await extractor.extract(_snapshot("completed"))
+    assert method == "dom_text"
+    assert text == "1. First\n2. Second\n3. Third"

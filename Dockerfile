@@ -10,6 +10,7 @@ LABEL version="1.0.0"
 # Install system deps
 RUN apt-get update && apt-get install -y --no-install-recommends \
     openjdk-17-jdk-headless \
+    adb \
     wget \
     unzip \
     curl \
@@ -41,7 +42,11 @@ RUN pip install --no-cache-dir \
     "click>=8.1" \
     "rich>=13.0" \
     "openapi-spec-validator>=0.7.0" \
-    "python-multipart>=0.0.9"
+    "python-multipart>=0.0.9" \
+    "uiautomator2>=3.0" \
+    "adbutils>=2.0" \
+    "Pillow>=10.0" \
+    "mcp>=1.2,<2"
 
 # Copy application code
 COPY . .
@@ -53,7 +58,7 @@ RUN chown -R gateway:gateway /app
 USER gateway
 
 # Create output directories
-RUN mkdir -p /app/output /app/data
+RUN mkdir -p /app/output /app/data /app/skills
 
 # Set PYTHONPATH
 ENV PYTHONPATH=/app

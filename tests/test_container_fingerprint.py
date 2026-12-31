@@ -9,7 +9,7 @@ from apps.extractor.src.container import (
     unpack_container,
 )
 from apps.extractor.src.fingerprint import detect_ui_framework, find_launcher_activity
-from apps.extractor.src.ingest import ingest_from_decompiled
+from apps.extractor.src.ingest import IngestError, ingest_apk, ingest_from_decompiled
 from packages.core_schema.models.ingest_manifest import ComponentInfo, IngestManifest
 from packages.core_schema.models.ui_taxonomy import UIFramework
 from tests.ui_helpers import FIXTURES, make_manifest
@@ -97,6 +97,32 @@ def test_unpack_invalid_archive(tmp_path):
         assert "Invalid container archive" in str(exc)
     else:
         raise AssertionError("expected ContainerError")
+
+
+def test_unpack_xapk_skips_non_utf8_manifest_json(tmp_path):
+    xapk = _write_zip(
+        tmp_path / "app.xapk",
+        {
+            "manifest.json": b"\xff\xfe\x00not-utf8",
+            "com.example.chat.apk": b"base-bytes",
+            "split_config.arm64_v8a.apk": b"split-bytes",
+        },
+    )
+    info = unpack_container(xapk, tmp_path / "work")
+    assert info.manifest_json is None
+    assert info.base_apk.name == "com.example.chat.apk"
+    assert [p.name for p in info.split_apks] == ["split_config.arm64_v8a.apk"]
+
+
+def test_ingest_invalid_archive_raises_ingest_error(tmp_path):
+    bad = tmp_path / "bad.xapk"
+    bad.write_bytes(b"not a zip")
+    try:
+        ingest_apk(bad, tmp_path / "out")
+    except IngestError as exc:
+        assert "Invalid container archive" in str(exc)
+    else:
+        raise AssertionError("expected IngestError")
 
 
 def test_find_launcher_activity():

@@ -678,7 +678,25 @@ The Docker image includes:
 docker compose --profile uichat up --build
 
 # Runtime API at http://localhost:8000/v1
-# Skills are read from ./skills (mounted at /app/skills)
+# Health check at http://localhost:8000/health (auth-exempt)
+# Skills are shared between gateway and runtime through the `skills` named volume
+```
+
+The image includes the `adb` client and the `uichat` Python extras (`uiautomator2`, `adbutils`, `Pillow`, `mcp`), so the runtime can drive a device. Connect a device or emulator to the container with one of:
+
+```bash
+# Emulator running on the host (port 5555 published by the emulator service or a local AVD)
+docker compose exec runtime adb connect host.docker.internal:5555
+docker compose exec runtime adb devices
+
+# Or pass a USB device through to the container (Linux hosts)
+# add to the runtime service: devices: ["/dev/bus/usb:/dev/bus/usb"]
+```
+
+The runtime reloads the skills registry automatically when `SKILL.md` files change in the shared volume, so a skill compiled by the gateway becomes available on port 8000 without a restart. To copy compiled skills to the host:
+
+```bash
+docker compose cp gateway:/app/skills ./skills
 ```
 
 ---
@@ -738,7 +756,7 @@ apk2skill serve-api --skills-dir ./skills --host 0.0.0.0 --port 8000
 | `POST` | `/v1/apps/{skill_id}/stop` | Stop the current generation |
 | `GET` | `/v1/apps/{skill_id}/state` | Current UI state of the app |
 
-All `/v1/*` routes are also mounted on the gateway itself, so a single process can serve both the APK gateway and the OpenAI-compatible runtime. Set `GATEWAY_API_KEY` to require `X-API-Key` or `Authorization: Bearer` on `/v1/*`.
+All `/v1/*` routes are also mounted on the gateway itself, so a single process can serve both the APK gateway and the OpenAI-compatible runtime. Set `GATEWAY_API_KEY` to require `X-API-Key` or `Authorization: Bearer` on `/v1/*`. The standalone runtime also exposes an auth-exempt `GET /health` endpoint for container health checks.
 
 ### MCP server
 
@@ -754,7 +772,7 @@ OPENPROXY_API_KEY=sk-op-...        # Gate 1 client key, stored in gitignored .en
 OPENPROXY_VISION_MODEL=auto
 ```
 
-The fallback is optional: without `OPENPROXY_API_KEY` the pipeline runs static-only and logs that vision resolution was skipped.
+The fallback is optional. Without `OPENPROXY_API_KEY` only vision resolution is disabled: dynamic probing still runs when a device or emulator is available. Pass `--static-only` to `apk2skill compile` (or `skip_dynamic=true` / `--static-only` to the gateway/CI job) when you do not want the pipeline to operate a device at all.
 
 ### Browser-side static compilation
 

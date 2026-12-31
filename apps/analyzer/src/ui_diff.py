@@ -144,36 +144,56 @@ def _match_key(node: UINode) -> tuple:
     return ("text", node.class_name or "", node.text or "")
 
 
+def _group_by_key(nodes: list[UINode]) -> dict[tuple, list[UINode]]:
+    groups: dict[tuple, list[UINode]] = {}
+    for node in nodes:
+        groups.setdefault(_match_key(node), []).append(node)
+    return groups
+
+
 def diff_snapshots(before: list[UINode], after: list[UINode]) -> SnapshotDiff:
-    """Compute a structural diff between two parsed snapshots."""
-    before_map = {_match_key(node): node for node in before}
-    after_map = {_match_key(node): node for node in after}
+    """Compute a structural diff between two parsed snapshots.
 
-    appeared = [node for key, node in after_map.items() if key not in before_map]
-    disappeared = [node for key, node in before_map.items() if key not in after_map]
-    appeared_clickable = [node for node in appeared if node.clickable]
-    enabled_transitions = [
-        node
-        for key, node in after_map.items()
-        if key in before_map and not before_map[key].enabled and node.enabled
-    ]
+    Nodes sharing the same match key (for example repeated RecyclerView rows
+    with the same resource id) are paired one-to-one in document order instead
+    of overwriting each other in a dictionary.
+    """
+    before_groups = _group_by_key(before)
+    after_groups = _group_by_key(after)
 
+    appeared: list[UINode] = []
+    disappeared: list[UINode] = []
+    enabled_transitions: list[UINode] = []
     text_mutations: list[tuple[UINode, str, str]] = []
     grew: list[UINode] = []
     shrank: list[UINode] = []
-    for key, node in after_map.items():
-        previous = before_map.get(key)
-        if previous is None:
-            continue
-        old_text = previous.text or ""
-        new_text = node.text or ""
-        if old_text == new_text:
-            continue
-        text_mutations.append((node, old_text, new_text))
-        if len(new_text) > len(old_text):
-            grew.append(node)
-        elif len(new_text) < len(old_text):
-            shrank.append(node)
+
+    for key, after_nodes in after_groups.items():
+        before_nodes = before_groups.get(key, [])
+        for index, node in enumerate(after_nodes):
+            if index >= len(before_nodes):
+                appeared.append(node)
+                continue
+            previous = before_nodes[index]
+            if not previous.enabled and node.enabled:
+                enabled_transitions.append(node)
+            old_text = previous.text or ""
+            new_text = node.text or ""
+            if old_text == new_text:
+                continue
+            text_mutations.append((node, old_text, new_text))
+            if len(new_text) > len(old_text):
+                grew.append(node)
+            elif len(new_text) < len(old_text):
+                shrank.append(node)
+        if len(before_nodes) > len(after_nodes):
+            disappeared.extend(before_nodes[len(after_nodes) :])
+
+    for key, before_nodes in before_groups.items():
+        if key not in after_groups:
+            disappeared.extend(before_nodes)
+
+    appeared_clickable = [node for node in appeared if node.clickable]
 
     return SnapshotDiff(
         appeared=appeared,

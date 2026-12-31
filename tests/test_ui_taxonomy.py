@@ -54,6 +54,20 @@ def test_selector_candidate_validation():
     assert bounds.value == [0.5, 0.9]
 
 
+@pytest.mark.parametrize(
+    "value",
+    [[1e308, 0.5], [0.5], [0.5, 1.5], [-0.1, 0.5], [float("nan"), 0.5], "not-a-list"],
+)
+def test_selector_candidate_rejects_invalid_normalized_bounds(value):
+    with pytest.raises(ValidationError):
+        SelectorCandidate(type=SelectorType.NORMALIZED_BOUNDS, value=value)
+
+
+def test_selector_candidate_rejects_list_for_non_bounds():
+    with pytest.raises(ValidationError):
+        SelectorCandidate(type=SelectorType.RESOURCE_ID, value=[0.5, 0.5])
+
+
 def test_wait_profile_defaults():
     profile = WaitProfile()
     assert profile.poll_interval_ms == 300

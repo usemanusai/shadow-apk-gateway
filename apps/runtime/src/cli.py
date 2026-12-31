@@ -9,6 +9,7 @@ from pathlib import Path
 import click
 
 from apps.analyzer.src.ui_device import DeviceError, create_device
+from apps.analyzer.src.ui_diff import parse_hierarchy
 from apps.analyzer.src.ui_prober import UIProber
 from apps.analyzer.src.vision_fallback import vision_config_from_env
 from apps.extractor.src.ingest import IngestError, ingest_apk, ingest_from_decompiled
@@ -19,6 +20,7 @@ from apps.runtime.src.mcp_server import run_mcp
 from apps.runtime.src.rest_api import create_app
 from apps.runtime.src.skill_registry import SkillRegistry
 from packages.core_schema.models.skill_spec import SkillSchemaError, SkillSpec
+from packages.core_schema.models.ui_snapshot import UISnapshot
 
 
 @click.group()
@@ -64,6 +66,7 @@ def compile_command(
     )
 
     dynamic_findings = None
+    snapshot = None
     if not static_only:
         try:
             ui_device = create_device(device)
@@ -71,7 +74,8 @@ def compile_command(
             dynamic_findings = asyncio.run(
                 prober.run(manifest, static_candidates, work_dir / "ui", apk_path=input_path)
             )
-        except (DeviceError, Exception) as exc:  # noqa: B014
+            snapshot = _load_probe_snapshot(work_dir / "ui" / "ui_snapshots")
+        except Exception as exc:
             click.echo(f"Dynamic probing skipped: {exc}", err=True)
 
     vision_config = vision_config_from_env()
@@ -83,11 +87,35 @@ def compile_command(
         dynamic_findings,
         output_dir=work_dir,
         vision_config=vision_config,
+        snapshot=snapshot,
     )
     skill_path = write_skill(spec, out_dir)
-    click.echo(f"Skill written: {skill_path}")
+    click.echo(f"Skill written: {skill_path}", err=as_json)
     if as_json:
         click.echo(spec.to_json())
+
+
+def _load_probe_snapshot(snap_dir: Path) -> UISnapshot | None:
+    xml_path = snap_dir / "01_idle.xml"
+    if not xml_path.is_file():
+        return None
+    try:
+        xml = xml_path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    nodes = parse_hierarchy(xml)
+    width = max((node.bounds[2] for node in nodes if node.bounds), default=0)
+    height = max((node.bounds[3] for node in nodes if node.bounds), default=0)
+    png_path = snap_dir / "01_idle.png"
+    return UISnapshot(
+        snapshot_id="cli_idle",
+        timestamp_ms=0,
+        screen_width=width,
+        screen_height=height,
+        nodes=nodes,
+        raw_xml_path=str(xml_path),
+        screenshot_path=str(png_path) if png_path.is_file() else None,
+    )
 
 
 @cli.command("verify")

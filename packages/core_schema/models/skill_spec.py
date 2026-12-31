@@ -6,6 +6,7 @@ blocks (``# block: selectors|states|wait_profile|workflows``).
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Literal
 
@@ -20,9 +21,20 @@ from packages.core_schema.models.ui_taxonomy import (
     WaitProfile,
 )
 
+SUPPORTED_SCHEMA_VERSIONS = frozenset({"1.0.0"})
+_SUPPORTED_BLOCKS = frozenset({"selectors", "states", "wait_profile", "workflows"})
+
 
 class SkillSchemaError(Exception):
     """Raised when a SKILL.md document cannot be parsed or validated."""
+
+
+def _validate_schema_version(version: object) -> None:
+    if version not in SUPPORTED_SCHEMA_VERSIONS:
+        supported = ", ".join(sorted(SUPPORTED_SCHEMA_VERSIONS))
+        raise SkillSchemaError(
+            f"Unsupported or missing schema_version: {version!r} (supported: {supported})"
+        )
 
 
 class SkillFrontmatter(BaseModel):
@@ -171,6 +183,7 @@ class SkillSpec(BaseModel):
             raise SkillSchemaError(f"Invalid YAML frontmatter: {exc}") from exc
         if not isinstance(fm_data, dict):
             raise SkillSchemaError("SKILL.md frontmatter must be a YAML mapping")
+        _validate_schema_version(fm_data.get("schema_version"))
 
         blocks: dict[str, object] = {}
         for match in _BLOCK_RE.finditer(text):
@@ -179,6 +192,8 @@ class SkillSpec(BaseModel):
             if not lines or not lines[0].strip().startswith("# block:"):
                 continue
             name = lines[0].split(":", 1)[1].strip()
+            if name not in _SUPPORTED_BLOCKS:
+                continue
             body = "\n".join(lines[1:])
             try:
                 parsed = yaml.safe_load(body)
@@ -228,10 +243,19 @@ class SkillSpec(BaseModel):
     def from_json(cls, text: str) -> SkillSpec:
         """Parse a SkillSpec from JSON."""
         try:
-            return cls.model_validate_json(text)
+            data = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise SkillSchemaError(f"Invalid skill JSON: {exc}") from exc
+        if not isinstance(data, dict):
+            raise SkillSchemaError("Skill JSON must be an object")
+        frontmatter = data.get("frontmatter")
+        version = frontmatter.get("schema_version") if isinstance(frontmatter, dict) else None
+        _validate_schema_version(version)
+        try:
+            return cls.model_validate(data)
         except ValidationError as exc:
             raise SkillSchemaError(f"Invalid skill JSON: {exc}") from exc
 
 
 _FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*\n", re.S)
-_BLOCK_RE = re.compile(r"```yaml\s*\n(.*?)```", re.S)
+_BLOCK_RE = re.compile(r"^```yaml[ \t]*\n(.*?)^```[ \t]*$", re.S | re.M)

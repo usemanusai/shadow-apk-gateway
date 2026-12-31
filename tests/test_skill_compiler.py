@@ -159,3 +159,93 @@ def test_verify_skill_reports_missing_required_role():
     report = verify_skill(spec, static_only=True)
     assert report.ok is False
     assert any("ACTION_SEND" in issue for issue in report.issues)
+
+
+def test_verified_dynamically_requires_dynamic_required_roles():
+    from packages.core_schema.models.ui_candidate import StaticCandidate
+
+    manifest = make_manifest()
+    static_candidates = run_ui_static_analysis(manifest)
+    static_candidates.candidates.append(
+        StaticCandidate(
+            role=ElementRole.CONTAINER_LATEST_RESPONSE,
+            source="string",
+            value="Response",
+            score=0.7,
+        )
+    )
+    findings = _dynamic_findings()
+    findings.role_selectors.pop(ElementRole.CONTAINER_LATEST_RESPONSE.value)
+    spec = compile_skill(manifest, static_candidates, findings)
+    assert ElementRole.CONTAINER_LATEST_RESPONSE in spec.selectors
+    assert spec.frontmatter.verified_dynamically is False
+
+
+def test_verify_skill_live_requires_all_required_roles():
+    from apps.analyzer.src.ui_device import FakeDevice
+    from tests.ui_helpers import xml
+
+    manifest = make_manifest()
+    static_candidates = run_ui_static_analysis(manifest)
+    spec = compile_skill(manifest, static_candidates, None)
+    device = FakeDevice(serial="fake", snapshots=[xml("idle")])
+    report = verify_skill(spec, device, static_only=False)
+    assert report.ok is False
+    assert "CONTAINER_LATEST_RESPONSE" in report.roles_missing
+    assert report.verified_dynamically is False
+
+
+def _snapshot(name: str):
+    from apps.analyzer.src.ui_diff import parse_hierarchy
+    from packages.core_schema.models.ui_snapshot import UISnapshot
+    from tests.ui_helpers import xml
+
+    nodes = parse_hierarchy(xml(name), 1080, 2400)
+    return UISnapshot(
+        snapshot_id=name, timestamp_ms=0, screen_width=1080, screen_height=2400, nodes=nodes
+    )
+
+
+def test_compiled_states_detect_from_role_evidence():
+    from apps.runtime.src.state_machine import StateMachine
+
+    manifest = make_manifest()
+    static_candidates = run_ui_static_analysis(manifest)
+    spec = compile_skill(manifest, static_candidates, _dynamic_findings())
+    machine = StateMachine(spec)
+    assert machine.detect(_snapshot("idle")) == AppState.IDLE_EMPTY
+    assert machine.detect(_snapshot("streaming_1")) == AppState.STREAMING
+    assert machine.detect(_snapshot("completed")) == AppState.IDLE_ACTIVE_CHAT
+    assert machine.detect(_snapshot("auth")) == AppState.AUTH_REQUIRED
+    assert machine.detect(_snapshot("modal")) == AppState.MODAL_BLOCKED
+    assert machine.detect(_snapshot("error")) == AppState.ERROR_RATE_LIMITED
+
+
+def test_compiled_streaming_state_ignores_stop_label_text():
+    from apps.analyzer.src.ui_diff import parse_hierarchy
+    from apps.runtime.src.state_machine import StateMachine
+    from packages.core_schema.models.ui_snapshot import UISnapshot
+    from tests.ui_helpers import xml
+
+    manifest = make_manifest()
+    static_candidates = run_ui_static_analysis(manifest)
+    spec = compile_skill(manifest, static_candidates, _dynamic_findings())
+    xml_text = xml("streaming_1").replace('content-desc="Stop generating"', 'content-desc="Stop"')
+    nodes = parse_hierarchy(xml_text, 1080, 2400)
+    snapshot = UISnapshot(
+        snapshot_id="stop", timestamp_ms=0, screen_width=1080, screen_height=2400, nodes=nodes
+    )
+    assert StateMachine(spec).detect(snapshot) == AppState.STREAMING
+
+
+def test_static_compiled_idle_empty_ignores_empty_message_list():
+    from apps.runtime.src.state_machine import StateMachine
+
+    manifest = make_manifest()
+    static_candidates = run_ui_static_analysis(manifest)
+    spec = compile_skill(manifest, static_candidates, None)
+    machine = StateMachine(spec)
+    assert machine.detect(_snapshot("idle")) == AppState.IDLE_EMPTY
+    assert machine.detect(_snapshot("auth")) == AppState.AUTH_REQUIRED
+    assert machine.detect(_snapshot("modal")) == AppState.MODAL_BLOCKED
+    assert machine.detect(_snapshot("error")) == AppState.ERROR_RATE_LIMITED

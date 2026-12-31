@@ -173,7 +173,7 @@ class StreamWatcher:
         role_selectors = self.skill.selectors.get(role)
         if role_selectors is None:
             return None
-        return self.resolver.resolve(snapshot, role_selectors)
+        return self.resolver.resolve(snapshot, role_selectors, role=role)
 
     async def _snapshot(self) -> UISnapshot:
         xml = self.device.dump_hierarchy()

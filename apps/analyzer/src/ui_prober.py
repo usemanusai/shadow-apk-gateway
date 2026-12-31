@@ -69,6 +69,7 @@ class UIProber:
         self._sleep = sleep or asyncio.sleep
         self._clock = clock or time.monotonic
         self._snapshots_saved = 0
+        self._xml_by_snapshot: dict[str, str] = {}
 
     async def run(
         self,
@@ -137,11 +138,15 @@ class UIProber:
         # Probe 2 — composing
         self._tap_node(input_node)
         await self._sleep(self.config.poll_interval_ms / 1000)
-        self.device.set_clipboard(self.config.prompt_text)
-        self.device.press("KEYCODE_PASTE")
+        self._paste_text(self.config.prompt_text)
         await self._sleep(self.config.poll_interval_ms / 1000)
         composing = await self._snapshot(snap_dir, "02_composing")
         findings.probes_run.append("probe_2_composing")
+        composing_input = self._find_input(composing.nodes)
+        if composing_input is None or not (composing_input.text or "").strip():
+            findings.notes.append("Prompt injection failed: input is empty after paste")
+            self._save_findings(out_dir, findings)
+            return findings
         diff = diff_snapshots(idle.nodes, composing.nodes)
         promoted = promote_roles(diff, idle.nodes, composing.nodes)
         send_node = self._pick_node(composing.nodes, ElementRole.ACTION_SEND, promoted, diff)
@@ -168,10 +173,17 @@ class UIProber:
         streaming_snapshot: UISnapshot | None = None
         completed_snapshot: UISnapshot | None = None
         generation_ms: int | None = None
+        auth_required = False
         while True:
             await self._sleep(self.config.poll_interval_ms / 1000)
             snap = await self._snapshot(snap_dir, "03_streaming", save=False)
             now = self._clock()
+            if self._lexicon_find(snap.nodes, ElementRole.GATE_AUTH_REQUIRED)[0] is not None:
+                findings.observed_states.append("AUTH_REQUIRED")
+                findings.needs_human = True
+                findings.notes.append("App requires authentication after sending prompt")
+                auth_required = True
+                break
             latest = self._find_latest_response(snap.nodes)
             current_text = (latest.text or "") if latest is not None else ""
             if current_text and current_text != last_text:
@@ -205,20 +217,31 @@ class UIProber:
                 findings.notes.append("TTFT timeout during probe 3")
                 break
             stable_for_ms = int((now - last_change) * 1000)
-            if last_text and stable_for_ms >= self.config.stability_window_ms:
+            if (
+                last_text
+                and stop_node is None
+                and stable_for_ms >= self.config.stability_window_ms
+            ):
                 generation_ms = elapsed_ms
                 completed_snapshot = snap
                 self._save_snapshot(snap_dir, "04_completed", snap)
                 break
             if elapsed_ms >= self.config.max_generation_timeout_ms:
                 findings.notes.append("Generation timeout during probe 3")
-                completed_snapshot = snap
-                self._save_snapshot(snap_dir, "04_completed", snap)
+                self._save_snapshot(snap_dir, "04_timeout", snap)
                 break
 
         findings.ttft_ms = ttft_ms
         findings.generation_ms = generation_ms
         findings.stability_window_ms = self.config.stability_window_ms
+        if auth_required:
+            findings.unresolved_roles = [
+                role.value
+                for role in REQUIRED_ROLES
+                if role.value not in findings.role_selectors
+            ]
+            self._save_findings(out_dir, findings)
+            return findings
         if streaming_snapshot is not None:
             findings.observed_states.append("STREAMING")
         if completed_snapshot is not None:
@@ -246,15 +269,15 @@ class UIProber:
             copy_node = self._find_by_selectors(completed_snapshot.nodes, copy_selectors)
             if copy_node is not None:
                 sentinel = f"__APK2SKILL_SENTINEL_{uuid.uuid4().hex}__"
-                self.device.set_clipboard(sentinel)
-                self._tap_node(copy_node)
                 copied = ""
-                deadline = self._clock() + self.config.copy_verify_timeout_ms / 1000
-                while self._clock() <= deadline:
-                    await self._sleep(0.15)
-                    copied = self.device.get_clipboard()
-                    if copied and copied != sentinel and not copied.startswith(sentinel):
-                        break
+                if self._set_clipboard(sentinel) and self.device.get_clipboard() == sentinel:
+                    self._tap_node(copy_node)
+                    deadline = self._clock() + self.config.copy_verify_timeout_ms / 1000
+                    while self._clock() <= deadline:
+                        await self._sleep(0.15)
+                        copied = self.device.get_clipboard()
+                        if copied and copied != sentinel and not copied.startswith(sentinel):
+                            break
                 if copied and copied != sentinel and not copied.startswith(sentinel):
                     findings.notes.append("copy_verified")
                 else:
@@ -266,8 +289,7 @@ class UIProber:
         if stop_selectors:
             self._tap_node(input_node)
             await self._sleep(self.config.poll_interval_ms / 1000)
-            self.device.set_clipboard(self.config.long_prompt_text)
-            self.device.press("KEYCODE_PASTE")
+            self._paste_text(self.config.long_prompt_text)
             await self._sleep(self.config.poll_interval_ms / 1000)
             composing2 = await self._snapshot(snap_dir, "05_composing", save=False)
             send2 = self._find_by_selectors(
@@ -359,6 +381,7 @@ class UIProber:
             screen_height=height,
             nodes=nodes,
         )
+        self._xml_by_snapshot[snapshot.snapshot_id] = xml
         if save:
             self._save_snapshot(snap_dir, name, snapshot, xml)
         return snapshot
@@ -374,13 +397,27 @@ class UIProber:
             return
         self._snapshots_saved += 1
         xml_path = snap_dir / f"{name}.xml"
-        if xml is not None:
-            xml_path.write_text(xml, encoding="utf-8")
+        raw_xml = xml if xml is not None else self._xml_by_snapshot.get(snapshot.snapshot_id)
+        if raw_xml is not None:
+            xml_path.write_text(raw_xml, encoding="utf-8")
         snapshot.raw_xml_path = str(xml_path)
         with contextlib.suppress(Exception):
             png_path = snap_dir / f"{name}.png"
             self.device.screenshot(str(png_path))
             snapshot.screenshot_path = str(png_path)
+
+    def _set_clipboard(self, text: str) -> bool:
+        try:
+            self.device.set_clipboard(text)
+        except Exception:
+            return False
+        return True
+
+    def _paste_text(self, text: str) -> None:
+        if self._set_clipboard(text):
+            self.device.press("KEYCODE_PASTE")
+        else:
+            self.device.input_text(text)
 
     def _save_findings(self, out_dir: Path, findings: DynamicFindings) -> None:
         (out_dir / "ui_dynamic_findings.json").write_text(

@@ -77,3 +77,56 @@ def test_skill_kind_defaults_to_ui_runtime():
     text = FIXTURE_SKILL.read_text(encoding="utf-8").replace("skill_kind: ui_runtime\n", "")
     spec = SkillSpec.from_markdown(text)
     assert spec.frontmatter.skill_kind == "ui_runtime"
+
+
+def test_unknown_block_with_non_mapping_body_is_ignored():
+    text = FIXTURE_SKILL.read_text(encoding="utf-8")
+    extra = text + "\n```yaml\n# block: future_extension\n- foo\n- bar\n```\n"
+    spec = SkillSpec.from_markdown(extra)
+    assert spec.frontmatter.skill_id == "chatgpt-android"
+
+
+def test_missing_schema_version_raises():
+    text = FIXTURE_SKILL.read_text(encoding="utf-8").replace("schema_version: 1.0.0\n", "")
+    with pytest.raises(SkillSchemaError):
+        SkillSpec.from_markdown(text)
+
+
+def test_unsupported_schema_version_raises():
+    text = FIXTURE_SKILL.read_text(encoding="utf-8").replace(
+        "schema_version: 1.0.0", "schema_version: 999.0.0"
+    )
+    with pytest.raises(SkillSchemaError):
+        SkillSpec.from_markdown(text)
+
+
+def test_json_requires_supported_schema_version():
+    import json
+
+    spec = make_skill_spec()
+    data = json.loads(spec.to_json())
+    data["frontmatter"].pop("schema_version")
+    with pytest.raises(SkillSchemaError):
+        SkillSpec.from_json(json.dumps(data))
+    data["frontmatter"]["schema_version"] = "999.0.0"
+    with pytest.raises(SkillSchemaError):
+        SkillSpec.from_json(json.dumps(data))
+
+
+def test_selector_value_with_triple_backticks_round_trips():
+    from packages.core_schema.models.skill_spec import RoleSelectors
+    from packages.core_schema.models.ui_taxonomy import SelectorCandidate
+
+    spec = make_skill_spec()
+    spec.selectors[ElementRole.ACTION_SEND] = RoleSelectors(
+        confidence=0.9,
+        selectors=[
+            SelectorCandidate(
+                type=SelectorType.TEXT_REGEX,
+                value="line1\n```\nline3",
+                confidence=0.9,
+            )
+        ],
+    )
+    reparsed = SkillSpec.from_markdown(spec.to_markdown())
+    assert reparsed.selectors[ElementRole.ACTION_SEND].selectors[0].value == "line1\n```\nline3"

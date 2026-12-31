@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from apps.extractor.src.container import (
+    ContainerError,
     ContainerInfo,
     is_container_input,
     unpack_container,
@@ -55,13 +56,16 @@ def ingest_apk(
         raise IngestError(f"Unsupported APK container: {apk_path}")
 
     # Content-addressable output directory
-    if apk_path.is_dir():
-        container_probe = unpack_container(apk_path, output_dir / "_containers" / "dir")
-        apk_sha256 = _compute_sha256(container_probe.base_apk)
-    else:
-        apk_sha256 = _compute_sha256(apk_path)
+    try:
+        if apk_path.is_dir():
+            container_probe = unpack_container(apk_path, output_dir / "_containers" / "dir")
+            apk_sha256 = _compute_sha256(container_probe.base_apk)
+        else:
+            apk_sha256 = _compute_sha256(apk_path)
 
-    container = unpack_container(apk_path, output_dir / "_containers" / apk_sha256)
+        container = unpack_container(apk_path, output_dir / "_containers" / apk_sha256)
+    except ContainerError as exc:
+        raise IngestError(str(exc)) from exc
     decompiled_dir = output_dir / apk_sha256
     if decompiled_dir.exists() and not force:
         # Already decompiled — rebuild manifest from existing output

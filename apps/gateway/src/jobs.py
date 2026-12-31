@@ -197,6 +197,7 @@ class JobManager:
                 job.stage = PipelineStage.FAILED
                 job.error = str(exc)
                 self.orchestrator._persist_job(job)
+                await self._on_job_event(job, "failed")
 
     async def _on_job_event(self, job: PipelineJob, event: str) -> None:
         """Record a job transition for SSE subscribers and the job log."""
@@ -285,12 +286,12 @@ class JobManager:
         elif job.catalog_path:
             output_kind = "catalog"
             output_name = Path(job.catalog_path).name
-        verified = bool(job.skill_path and job.skill_path) or bool(job.openapi_path)
+        verified = bool(job.skill_verified) if job.skill_path else bool(job.openapi_path)
         verification = {
             "skillPath": job.skill_path,
             "catalogPath": job.catalog_path,
             "openapiPath": job.openapi_path,
-            "verifiedDynamically": bool(job.skill_path and job.profile in ("uichat", "both")),
+            "verifiedDynamically": bool(job.verified_dynamically),
         }
         return {
             **base,
@@ -319,7 +320,8 @@ class JobManager:
             for file_path in sorted(output_dir.rglob("*")):
                 if file_path.is_file():
                     archive.write(file_path, file_path.relative_to(output_dir).as_posix())
-            if job.skill_path:
+            has_snapshot = any(output_dir.glob("skills/*/SKILL.md"))
+            if job.skill_path and not has_snapshot:
                 skill_file = Path(job.skill_path)
                 if skill_file.is_file():
                     skill_id = job.skill_id or skill_file.parent.name
@@ -385,6 +387,7 @@ class JobManager:
             job.stage = PipelineStage.FAILED
             job.error = "Cancelled by user"
             self.orchestrator._persist_job(job)
+            await self._on_job_event(job, "failed")
         return True
 
     async def shutdown(self) -> None:

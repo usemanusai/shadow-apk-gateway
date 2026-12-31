@@ -6,7 +6,7 @@ services:
     volumes:
       - ./output:/app/output
       - ./data:/app/data
-      - ./skills:/app/skills
+      - skills:/app/skills
     environment:
       - PYTHONPATH=/app
       - LOG_LEVEL=info
@@ -52,7 +52,9 @@ services:
     ports:
       - "8000:8000"
     volumes:
-      - ./skills:/app/skills
+      - skills:/app/skills
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     environment:
       - PYTHONPATH=/app
       - GATEWAY_SKILLS_DIR=/app/skills
@@ -66,7 +68,7 @@ services:
     profiles:
       - uichat
     healthcheck:
-      test: [ "CMD", "curl", "-f", "http://localhost:8000/v1/models" ]
+      test: [ "CMD", "curl", "-f", "http://localhost:8000/health" ]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -74,3 +76,4 @@ services:
 volumes:
   output:
   data:
+  skills:

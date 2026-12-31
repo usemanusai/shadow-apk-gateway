@@ -85,6 +85,8 @@ class PipelineJob:
     launcher_activity: str | None = None
     device_serial: str | None = None
     needs_human: bool = False
+    verified_dynamically: bool = False
+    skill_verified: bool = False
     warnings: list[str] = field(default_factory=list)
 
     @property
@@ -116,6 +118,8 @@ class PipelineJob:
             "launcher_activity": self.launcher_activity,
             "device_serial": self.device_serial,
             "needs_human": self.needs_human,
+            "verified_dynamically": self.verified_dynamically,
+            "skill_verified": self.skill_verified,
             "warnings": list(self.warnings),
         }
 
@@ -151,6 +155,8 @@ class PipelineJob:
             launcher_activity=data.get("launcher_activity"),
             device_serial=data.get("device_serial"),
             needs_human=bool(data.get("needs_human", False)),
+            verified_dynamically=bool(data.get("verified_dynamically", False)),
+            skill_verified=bool(data.get("skill_verified", False)),
             warnings=list(data.get("warnings", []) or []),
         )
 
@@ -549,7 +555,7 @@ class Orchestrator:
     ):
         """Compile static + dynamic UI findings into skills/<skill_id>/SKILL.md."""
         from apps.analyzer.src.vision_fallback import vision_config_from_env
-        from apps.gateway.src.skill_compiler import compile_skill, write_skill
+        from apps.gateway.src.skill_compiler import compile_skill, verify_skill, write_skill
         from packages.core_schema.models.ingest_manifest import IngestManifest
 
         manifest_obj = IngestManifest.model_validate(manifest)
@@ -567,6 +573,12 @@ class Orchestrator:
         skill_path = write_skill(spec, self.skills_dir)
         job.skill_id = spec.frontmatter.skill_id
         job.skill_path = str(skill_path)
+        job.verified_dynamically = spec.frontmatter.verified_dynamically
+        job.skill_verified = verify_skill(spec, static_only=True).ok
+        snapshot_dir = Path(job.output_dir) / "skills" / spec.frontmatter.skill_id
+        snapshot_dir.mkdir(parents=True, exist_ok=True)
+        (snapshot_dir / "SKILL.md").write_text(spec.to_markdown(), encoding="utf-8")
+        (snapshot_dir / "skill.json").write_text(spec.to_json(), encoding="utf-8")
         if self.on_skill_ready is not None:
             try:
                 self.on_skill_ready(spec)
