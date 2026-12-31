@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-from typing import Callable
+from collections.abc import Callable
 
 from packages.core_schema.models.ingest_manifest import IngestManifest
 from packages.core_schema.models.raw_finding import RawStaticFinding
@@ -26,11 +25,13 @@ def register_parser(name: str) -> Callable[[ParserFunc], ParserFunc]:
 def get_all_parsers() -> dict[str, ParserFunc]:
     """Return all registered parsers."""
     # Force import of all parser modules to trigger registration
-    from apps.extractor.src.parsers import retrofit  # noqa: F401
-    from apps.extractor.src.parsers import okhttp  # noqa: F401
-    from apps.extractor.src.parsers import webview  # noqa: F401
-    from apps.extractor.src.parsers import jsasset  # noqa: F401
-    from apps.extractor.src.parsers import deeplink  # noqa: F401
+    from apps.extractor.src.parsers import (
+        deeplink,  # noqa: F401
+        jsasset,  # noqa: F401
+        okhttp,  # noqa: F401
+        retrofit,  # noqa: F401
+        webview,  # noqa: F401
+    )
     return dict(_PARSERS)
 
 

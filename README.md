@@ -224,7 +224,41 @@ python -m apps.gateway.src.review_cli stats ./output/catalog.json
 # Export OpenAPI 3.1 spec to disk
 python -m apps.gateway.src.review_cli export ./output/catalog.json --out-dir ./specs
 python -m apps.gateway.src.review_cli export ./output/catalog.json --include-unapproved
+
+# Export Postman Collection v2.1 and curl script
+python -m apps.gateway.src.review_cli export ./output/catalog.json --format postman
+python -m apps.gateway.src.review_cli export ./output/catalog.json --format curl
+python -m apps.gateway.src.review_cli export ./output/catalog.json --format all
+
+# Non-interactive review (CI-friendly) using a decisions file
+python -m apps.gateway.src.review_cli review ./output/catalog.json \
+  --reviewer "ci-bot" --non-interactive --decisions-file decisions.json
+
+# Diff two catalogs (multi-APK API surface diffing)
+python -m apps.gateway.src.review_cli diff ./old/catalog.json ./new/catalog.json --format markdown
 ```
+
+The decisions file is JSON — either a list or an object with a `decisions` list:
+
+```json
+{
+  "decisions": [
+    {"action_id": "a1b2c3d4-...", "decision": "approve", "note": "verified"},
+    {"action_id": "e5f6a7b8-...", "decision": "reject", "note": "internal endpoint"}
+  ]
+}
+```
+
+### Multi-APK Diffing (M9)
+
+Compare the API surface of two app versions:
+
+```bash
+python -m packages.api_diff.src.cli old_catalog.json new_catalog.json --format markdown --out diff.md
+python -m packages.api_diff.src.cli old_catalog.json new_catalog.json --fail-on-breaking
+```
+
+The diff reports added, removed, and changed actions (parameters, auth requirements, risk tags, confidence, approval state) and flags breaking changes: removed actions, removed required parameters, parameter type changes, optional→required changes, auth changes, and base URL changes.
 
 ---
 
@@ -262,7 +296,30 @@ Then visit `/apps` to confirm they are loaded.
 | `/apps/{id}/spec.json` | `GET` | Download OpenAPI 3.1 spec (JSON) |
 | `/apps/{id}/spec.yaml` | `GET` | Download OpenAPI 3.1 spec (YAML) |
 | `/apps/{id}/sessions/start` | `POST` | Bootstrap an authenticated session |
-| `/jobs` | `POST` | Submit an APK for full pipeline analysis |
+| `/apps/{id}/sessions` | `GET` | List active sessions for an app |
+| `/apps/{id}/sessions/{sid}` | `DELETE` | Clear a session |
+| `/apps/{id}/audit` | `GET` | Inspect recent audit entries (sensitive values masked) |
+| `/apps/{id}/diff/{other_id}` | `GET` | Diff two catalogs (added/removed/changed actions) |
+| `/jobs` | `POST` | Submit an APK for full pipeline analysis (background) |
+| `/jobs` | `GET` | List all analysis jobs |
+| `/jobs/{job_id}` | `GET` | Get job status, progress, and artifact paths |
+| `/jobs/{job_id}` | `DELETE` | Cancel a running job |
+
+### Job Submission
+
+`POST /jobs` accepts either a local `apk_path` or an HTTP(S) `apk_url` (exactly one):
+
+```bash
+curl -X POST http://localhost:8080/jobs \
+  -H "Content-Type: application/json" \
+  -d '{
+    "apk_url": "https://example.com/app.apk",
+    "skip_dynamic": true,
+    "webhook_url": "https://hooks.example.com/apk-analysis"
+  }'
+```
+
+The pipeline runs in the background (bounded by `GATEWAY_MAX_CONCURRENT_JOBS`, default 2). Job state is persisted to `<GATEWAY_DATA_DIR>/output/<job_id>/job.json` and restored on restart. When a job completes, its catalog is registered in the gateway automatically and a webhook notification is POSTed (if configured).
 
 ### Example: Execute a Discovered Action
 
@@ -306,6 +363,11 @@ Key environment variables:
 | `GATEWAY_API_KEY` | No | — | Enables API key auth middleware when set |
 | `GATEWAY_FERNET_KEY` | No | Auto-generated | Persistent Fernet key for session encryption |
 | `GATEWAY_CATALOGS_DIR` | No | — | Auto-load `catalog.json` files from this directory at startup |
+| `GATEWAY_DATA_DIR` | No | `./data` | Directory for job output, downloads, and persisted catalogs |
+| `GATEWAY_SESSION_STORE` | No | — | Path to a JSON session store so sessions survive restarts (credentials stay Fernet-encrypted) |
+| `GATEWAY_WEBHOOK_URL` | No | — | Default webhook URL notified on job stage/completion/failure |
+| `GATEWAY_MAX_CONCURRENT_JOBS` | No | `2` | Maximum concurrently running analysis jobs |
+| `GATEWAY_DYNAMIC_CAPTURE_SECONDS` | No | `30` | Capture window for dynamic analysis |
 | `SKIP_DYNAMIC` | No | — | Used by `docker-compose.static.yml` to skip dynamic features |
 
 When `GATEWAY_CATALOGS_DIR` is not set, the gateway starts with no catalogs loaded (existing behavior). When set but the directory is missing or empty, the gateway still starts normally.
@@ -357,10 +419,15 @@ shadow-apk-gateway/
 │   ├── openapi_gen/                # OpenAPI 3.1 spec generator
 │   │   └── src/generator.py
 │   │
-│   └── replay_engine/              # HAR replay + response diffing
+│   ├── replay_engine/              # HAR replay + response diffing
+│   │   └── src/
+│   │       ├── replayer.py
+│   │       └── differ.py
+│   │
+│   └── api_diff/                   # M9: Multi-APK API surface diffing
 │       └── src/
-│           ├── replayer.py
-│           └── differ.py
+│           ├── differ.py
+│           └── cli.py
 │
 ├── 🔧 apps/                        # Application services
 │   ├── extractor/                   # M1: Static extraction pipeline
@@ -396,15 +463,22 @@ shadow-apk-gateway/
 │           ├── executor.py         # Action → HTTP request
 │           ├── session.py          # Encrypted credential store
 │           ├── orchestrator.py     # Full pipeline automation
+│           ├── jobs.py             # Background job queue for /jobs
 │           ├── review_cli.py       # Rich terminal review tool
 │           ├── audit.py            # Structured audit logging
-│           ├── rate_limit.py       # Token bucket limiter
+│           ├── rate_limit.py       # Sliding-window limiter
 │           └── auth.py             # API key middleware
 │
 ├── 📁 examples/                     # Sample catalogs and quickstart
 │   └── quickstart/
 │       ├── catalog.json            # Sample 3-action catalog
 │       └── README.md               # 30-second quickstart guide
+│
+├── 🛠 scripts/
+│   └── ci_analyze.py               # M10: CI analysis entrypoint
+├── ⚙️ .github/workflows/
+│   ├── ci.yml                      # Lint + test matrix
+│   └── analyze-apk.yml             # M10: Automated APK analysis workflow
 │
 ├── 🧪 tests/                       # Unit test suite
 ├── 🐳 Dockerfile                   # Multi-stage production build
@@ -554,8 +628,27 @@ All dynamic analysis runs on **local emulators you control**. The tool does not 
 | M6 — Replay Engine | ✅ Complete | HAR replay + response diffing |
 | M7 — Orchestrator | ✅ Complete | End-to-end pipeline automation |
 | M8 — Web Dashboard | 🔜 Planned | Visual action catalog explorer |
-| M9 — Multi-APK Diffing | 🔜 Planned | Compare API surfaces across app versions |
-| M10 — CI/CD Integration | 🔜 Planned | GitHub Actions for automated analysis |
+| M9 — Multi-APK Diffing | ✅ Complete | Compare API surfaces across app versions (`packages/api_diff`, `review_cli diff`, `GET /apps/{id}/diff/{other}`) |
+| M10 — CI/CD Integration | ✅ Complete | `scripts/ci_analyze.py` + `.github/workflows/analyze-apk.yml` |
+
+---
+
+## 🔁 CI/CD Integration
+
+Run the full static pipeline in CI and publish artifacts:
+
+```bash
+python scripts/ci_analyze.py \
+  --apk https://example.com/app.apk \
+  --out-dir artifacts \
+  --baseline baseline/catalog.json \
+  --fail-on-breaking \
+  --skip-dynamic
+```
+
+The script writes `artifacts/summary.md`, `artifacts/job.json`, OpenAPI JSON/YAML, a Postman collection, a curl script, and (with `--baseline`) `diff.json` / `diff.md`. It exits `1` when analysis fails or when breaking API changes are detected with `--fail-on-breaking`.
+
+The `Analyze APK` GitHub Actions workflow (`.github/workflows/analyze-apk.yml`) runs on manual dispatch, weekly schedule, and `repository_dispatch` (`apk-analysis`) events, uploads the artifacts, and appends the summary to the workflow run page.
 
 ---
 

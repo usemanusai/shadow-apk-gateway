@@ -50,7 +50,19 @@ line-length = 100
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "N", "UP", "S", "B", "A", "C4", "SIM"]
-ignore = ["S603", "S607"]
+ignore = [
+    "S603",  # subprocess call with untrusted input — CLI tools invoke adb/apktool by design
+    "S607",  # partial executable path — adb/apktool resolved via PATH by design
+    "S104",  # binding 0.0.0.0 — the gateway server is meant to be reachable
+    "S110",  # try/except/pass — best-effort cleanup paths
+    "S311",  # non-crypto random — jitter/UI only, never security
+    "S314",  # XML parsing — AndroidManifest.xml from the analyzed APK is the input
+    "S324",  # SHA-1 — deterministic action IDs, not a security primitive
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "E501"]
+"apps/**/tests/**" = ["S101", "E501"]
 
 [tool.mypy]
 python_version = "3.11"

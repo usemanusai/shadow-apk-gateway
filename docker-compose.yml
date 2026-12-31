@@ -9,8 +9,11 @@ services:
     environment:
       - PYTHONPATH=/app
       - LOG_LEVEL=info
+      - GATEWAY_DATA_DIR=/app/data
+      - GATEWAY_SESSION_STORE=/app/data/sessions.json
       # Set GATEWAY_API_KEY to enable auth: - GATEWAY_API_KEY=your-secret-key
       # Set GATEWAY_FERNET_KEY for session persistence: - GATEWAY_FERNET_KEY=your-fernet-key
+      # Set GATEWAY_WEBHOOK_URL for job notifications: - GATEWAY_WEBHOOK_URL=https://hooks.example.com/apk
     restart: unless-stopped
     profiles:
       - static

@@ -5,12 +5,10 @@ Traverses the app UI systematically to trigger network requests.
 
 from __future__ import annotations
 
+import random
 import subprocess
 import time
-import random
-from dataclasses import dataclass, field
-from pathlib import Path
-from typing import Optional
+from dataclasses import dataclass
 
 
 @dataclass
@@ -21,8 +19,8 @@ class ExplorerConfig:
     event_delay_ms: int = 300
     max_depth: int = 10
     pause_on_captcha: bool = True
-    screenshot_dir: Optional[str] = None
-    webhook_url: Optional[str] = None  # For HITL pause notifications
+    screenshot_dir: str | None = None
+    webhook_url: str | None = None  # For HITL pause notifications
 
 
 class UIExplorer:
@@ -36,7 +34,7 @@ class UIExplorer:
     def __init__(
         self,
         serial: str = "emulator-5554",
-        config: Optional[ExplorerConfig] = None,
+        config: ExplorerConfig | None = None,
         adb_path: str = "adb",
     ):
         self.serial = serial
@@ -103,7 +101,7 @@ class UIExplorer:
         """Stop the exploration."""
         self._running = False
 
-    def _get_current_activity(self) -> Optional[str]:
+    def _get_current_activity(self) -> str | None:
         """Get the currently focused activity."""
         try:
             result = subprocess.run(

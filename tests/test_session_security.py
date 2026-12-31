@@ -8,10 +8,9 @@ from unittest.mock import patch
 import pytest
 from cryptography.fernet import Fernet
 
-from apps.gateway.src.session import SessionManager, Session, _resolve_fernet_key
+from apps.gateway.src.audit import REDACTED, AuditLogger, _mask_body, _mask_headers
 from apps.gateway.src.auth import AuthMiddleware, _constant_time_compare
-from apps.gateway.src.audit import AuditLogger, _mask_headers, _mask_body, REDACTED
-
+from apps.gateway.src.session import Session, SessionManager, _resolve_fernet_key
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Auth Middleware — HMAC Constant-Time Comparison
@@ -189,7 +188,7 @@ class TestSessionEncryption:
     @pytest.mark.asyncio
     async def test_session_expiry(self):
         manager = SessionManager(ttl_seconds=1)
-        session = await manager.start_session("app1", "t1", {})
+        await manager.start_session("app1", "t1", {})
 
         # Session should be active
         auth = manager.get_session("app1", "t1")
@@ -229,7 +228,7 @@ class TestSessionEncryption:
             expires_at=time.time() + 3600,
         )
 
-        for i in range(4):
+        for _ in range(4):
             manager.record_execution("app1", "t1")
         assert manager._sessions["app1:t1"].execution_count == 4
 

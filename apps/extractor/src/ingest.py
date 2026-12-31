@@ -5,12 +5,11 @@ Unpacks an APK using apktool and produces an IngestManifest.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
-import os
 import subprocess
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Optional
 
 from packages.core_schema.models.ingest_manifest import ComponentInfo, IngestManifest
 
@@ -107,9 +106,9 @@ def _run_apktool(
         raise IngestError(
             f"apktool not found at '{apktool_path}'. "
             "Install apktool or provide its path via --apktool-path."
-        )
-    except subprocess.TimeoutExpired:
-        raise IngestError(f"apktool timed out after 300 seconds on {apk_path}")
+        ) from None
+    except subprocess.TimeoutExpired as exc:
+        raise IngestError(f"apktool timed out after 300 seconds on {apk_path}") from exc
 
     if result.returncode != 0:
         raise IngestError(
@@ -159,12 +158,10 @@ def _build_manifest_from_dir(decompiled_dir: Path, apk_sha256: str) -> IngestMan
     components: list[ComponentInfo] = []
 
     if manifest_path.exists():
-        try:
+        # Non-fatal: we can still proceed with partial data
+        with contextlib.suppress(ET.ParseError):
             package_name, version_name, version_code, min_sdk, target_sdk, \
                 permissions, uses_permissions, components = _parse_manifest(manifest_path)
-        except ET.ParseError as e:
-            # Non-fatal: we can still proceed with partial data
-            pass
 
     return IngestManifest(
         apk_sha256=apk_sha256,
@@ -189,7 +186,7 @@ def _build_manifest_from_dir(decompiled_dir: Path, apk_sha256: str) -> IngestMan
 
 def _parse_manifest(
     manifest_path: Path,
-) -> tuple[str, str, int, Optional[int], Optional[int], list[str], list[str], list[ComponentInfo]]:
+) -> tuple[str, str, int, int | None, int | None, list[str], list[str], list[ComponentInfo]]:
     """Parse AndroidManifest.xml for package info, permissions, and components."""
     tree = ET.parse(manifest_path)
     root = tree.getroot()

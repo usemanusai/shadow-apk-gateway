@@ -6,12 +6,12 @@ using adb and emulator command-line tools.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
 
 
 class EmulatorError(Exception):
@@ -43,9 +43,9 @@ class EmulatorManager:
     All operations use subprocess calls to adb and emulator binaries.
     """
 
-    def __init__(self, config: Optional[EmulatorConfig] = None):
+    def __init__(self, config: EmulatorConfig | None = None):
         self.config = config or EmulatorConfig()
-        self._process: Optional[subprocess.Popen] = None
+        self._process: subprocess.Popen | None = None
         self._serial = f"emulator-{self.config.port}"
 
     @property
@@ -107,7 +107,7 @@ class EmulatorManager:
             stderr=subprocess.PIPE,
         )
 
-    def wait_for_boot(self, timeout: Optional[int] = None) -> bool:
+    def wait_for_boot(self, timeout: int | None = None) -> bool:
         """Wait for the emulator to finish booting.
 
         Returns True if boot completed, False if timeout.
@@ -194,13 +194,11 @@ class EmulatorManager:
 
     def stop_avd(self) -> None:
         """Stop the running emulator."""
-        try:
+        with contextlib.suppress(EmulatorError):
             self._run_cmd(
                 [self.adb_path, "-s", self._serial, "emu", "kill"],
                 timeout=15,
             )
-        except EmulatorError:
-            pass
 
         if self._process:
             self._process.terminate()
@@ -225,7 +223,7 @@ class EmulatorManager:
         self,
         cmd: list[str],
         timeout: int = 60,
-        input_text: Optional[str] = None,
+        input_text: str | None = None,
     ) -> subprocess.CompletedProcess:
         """Execute a subprocess command with error handling."""
         try:
@@ -238,9 +236,11 @@ class EmulatorManager:
                 check=False,
             )
         except FileNotFoundError:
-            raise EmulatorError(f"Binary not found: {cmd[0]}")
-        except subprocess.TimeoutExpired:
-            raise EmulatorError(f"Command timed out after {timeout}s: {' '.join(cmd)}")
+            raise EmulatorError(f"Binary not found: {cmd[0]}") from None
+        except subprocess.TimeoutExpired as exc:
+            raise EmulatorError(
+                f"Command timed out after {timeout}s: {' '.join(cmd)}"
+            ) from exc
 
         if result.returncode != 0:
             raise EmulatorError(

@@ -1,12 +1,13 @@
 """Tests for the Gateway executor and rate limiter."""
 
-import pytest
-import httpx
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
-from apps.gateway.src.executor import Executor, ExecutionRequest, ExecutionResult
-from apps.gateway.src.rate_limit import RateLimiter
+import httpx
+import pytest
+
 from apps.gateway.src.audit import AuditLogger
+from apps.gateway.src.executor import ExecutionRequest, Executor
+from apps.gateway.src.rate_limit import RateLimiter
 from packages.core_schema.models.action_object import ActionObject, AuthType, ParamSchema
 
 
@@ -75,8 +76,8 @@ class TestExecutor:
     async def test_execute_success(self, mock_request):
         """Test full successful execution with httpx."""
         mock_response = httpx.Response(
-            status_code=200, 
-            json={"status": "ok"}, 
+            status_code=200,
+            json={"status": "ok"},
             headers={"X-Test": "Passed"},
             request=httpx.Request("POST", "https://api.example.com")
         )
@@ -88,18 +89,18 @@ class TestExecutor:
             url_template="/api/test",
             params=[ParamSchema(name="Auth", location="header", required=True, type="string")]
         )
-        
+
         request = ExecutionRequest(
-            action=action, 
+            action=action,
             params={"Auth": "Bearer xyz"},
             timeout=5.0
         )
-        
+
         result = await executor.execute(request)
-        
+
         assert result.status_code == 200
         assert result.body == {"status": "ok"}
-        
+
         # Verify httpx was called correctly
         mock_request.assert_called_once()
         kwargs = mock_request.call_args.kwargs
@@ -112,13 +113,13 @@ class TestExecutor:
     async def test_execute_timeout_retries(self, mock_request):
         """Test executor correctly retries on timeout."""
         mock_request.side_effect = httpx.TimeoutException("Timeout")
-        
+
         executor = Executor()
         action = _make_action(method="GET", url_template="/timeout")
-        
+
         request = ExecutionRequest(action=action, retries=2)
         result = await executor.execute(request)
-        
+
         # Should gracefully fail after retries
         assert result.status_code == 502
         assert mock_request.call_count == 2

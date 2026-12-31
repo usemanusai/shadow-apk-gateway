@@ -1,13 +1,12 @@
 """Tests for the Review CLI export command."""
 
 import json
-from pathlib import Path
 
 import yaml
 
+from apps.gateway.src.review_cli import _export_openapi
 from packages.core_schema.models.action_catalog import ActionCatalog
 from packages.core_schema.models.action_object import ActionObject, AuthType, ParamSchema
-from apps.gateway.src.review_cli import _export_openapi
 
 
 def _make_export_catalog() -> ActionCatalog:

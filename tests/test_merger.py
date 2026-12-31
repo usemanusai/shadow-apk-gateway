@@ -4,16 +4,15 @@ Includes comprehensive tests for the entropy/modulus-based normalization algorit
 covering all hash types, base64 variants, opaque tokens, and edge cases.
 """
 
-import pytest
+from packages.core_schema.models.raw_finding import RawStaticFinding
+from packages.core_schema.models.trace_record import TraceRecord
 from packages.trace_model.src.merger import (
-    normalize_url,
+    _classify_segment,
+    _shannon_entropy,
     generate_action_id,
     merge,
-    _shannon_entropy,
-    _classify_segment,
+    normalize_url,
 )
-from packages.core_schema.models.raw_finding import RawStaticFinding, ParameterFinding
-from packages.core_schema.models.trace_record import TraceRecord
 
 
 class TestShannonEntropy:

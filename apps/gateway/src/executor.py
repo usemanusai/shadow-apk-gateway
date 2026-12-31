@@ -5,14 +5,25 @@ Validates parameters, templates URLs, attaches auth, and logs results.
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any
+from urllib.parse import quote
 
 import httpx
 
-from packages.core_schema.models.action_object import ActionObject
+from packages.core_schema.models.action_object import ActionObject, ParamSchema
+
+logger = logging.getLogger("shadow-apk-gateway.executor")
+
+# HTTP status codes that are safe to retry (transient server-side failures).
+RETRYABLE_STATUS_CODES = frozenset({408, 425, 429, 500, 502, 503, 504})
+
+# JSON-schema type names accepted by ParamSchema.type.
+VALID_PARAM_TYPES = frozenset({"string", "number", "integer", "boolean", "object", "array"})
 
 
 @dataclass
@@ -24,6 +35,7 @@ class ExecutionRequest:
     tenant_id: str = "default"
     timeout: float = 30.0
     retries: int = 1
+    correlation_id: str | None = None
 
 
 @dataclass
@@ -35,7 +47,10 @@ class ExecutionResult:
     headers: dict[str, str]
     body: Any
     latency_ms: int
-    error: Optional[str] = None
+    error: str | None = None
+    request_url: str | None = None
+    request_headers: dict[str, str] | None = None
+    request_body: dict[str, Any] | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -59,17 +74,41 @@ class Executor:
     timeout/retry, and result normalization.
     """
 
-    def __init__(self, default_timeout: float = 30.0, max_retries: int = 2):
+    def __init__(
+        self,
+        default_timeout: float = 30.0,
+        max_retries: int = 2,
+        retry_backoff_seconds: float = 0.25,
+    ):
         self.default_timeout = default_timeout
         self.max_retries = max_retries
+        self.retry_backoff_seconds = retry_backoff_seconds
+        self._client: httpx.AsyncClient | None = None
+
+    def _get_client(self, timeout: float) -> httpx.AsyncClient:
+        """Return a lazily-created shared AsyncClient.
+
+        Reusing one client keeps the connection pool warm across executions.
+        The timeout is applied per-request so a single client can serve
+        requests with different timeout budgets.
+        """
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.AsyncClient(follow_redirects=True, timeout=timeout)
+        return self._client
+
+    async def aclose(self) -> None:
+        """Close the shared HTTP client (called on gateway shutdown)."""
+        if self._client is not None and not self._client.is_closed:
+            await self._client.aclose()
+        self._client = None
 
     async def execute(
         self,
         request: ExecutionRequest,
-        session: Optional[dict] = None,
+        session: dict | None = None,
     ) -> ExecutionResult:
         """Execute an action request and return the result."""
-        correlation_id = str(uuid.uuid4())
+        correlation_id = request.correlation_id or str(uuid.uuid4())
         action = request.action
         start_time = time.monotonic()
 
@@ -98,19 +137,30 @@ class Executor:
         body = self._build_body(action, request.params)
 
         # Execute with retries
-        last_error: Optional[str] = None
-        for attempt in range(max(request.retries, 1)):
+        attempts = max(request.retries, 1)
+        last_error: str | None = None
+        last_status: int | None = None
+
+        for attempt in range(attempts):
             try:
-                async with httpx.AsyncClient(timeout=request.timeout, follow_redirects=True) as client:
-                    response = await client.request(
-                        method=action.method,
-                        url=url,
-                        headers=headers,
-                        params=query_params,
-                        json=body if body else None,
-                    )
+                client = self._get_client(request.timeout)
+                response = await client.request(
+                    method=action.method,
+                    url=url,
+                    headers=headers,
+                    params=query_params,
+                    json=body if body else None,
+                    timeout=request.timeout,
+                )
 
                 latency_ms = int((time.monotonic() - start_time) * 1000)
+
+                # Retry transient server-side failures when attempts remain
+                if response.status_code in RETRYABLE_STATUS_CODES and attempt < attempts - 1:
+                    last_status = response.status_code
+                    last_error = f"Upstream returned retryable status {response.status_code}"
+                    await self._backoff(attempt)
+                    continue
 
                 # Parse response body
                 resp_body: Any = None
@@ -119,12 +169,20 @@ class Executor:
                 except Exception:
                     resp_body = response.text
 
+                final_error: str | None = None
+                if response.status_code in RETRYABLE_STATUS_CODES:
+                    final_error = f"Upstream returned retryable status {response.status_code}"
+
                 return ExecutionResult(
                     correlation_id=correlation_id,
                     status_code=response.status_code,
-                    headers=dict(response.headers),
+                    headers=_collect_response_headers(response),
                     body=resp_body,
                     latency_ms=latency_ms,
+                    error=final_error,
+                    request_url=url,
+                    request_headers=headers,
+                    request_body=body,
                 )
 
             except httpx.TimeoutException:
@@ -134,31 +192,67 @@ class Executor:
             except Exception as e:
                 last_error = f"Execution error: {e}"
 
+            if attempt < attempts - 1:
+                await self._backoff(attempt)
+
         latency_ms = int((time.monotonic() - start_time) * 1000)
         return ExecutionResult(
             correlation_id=correlation_id,
-            status_code=502,
+            status_code=last_status or 502,
             headers={},
             body={"error": last_error},
             latency_ms=latency_ms,
             error=last_error,
+            request_url=url,
+            request_headers=headers,
+            request_body=body,
         )
 
-    def _validate_params(self, action: ActionObject, params: dict) -> Optional[str]:
-        """Validate caller-supplied params against action's param schema."""
+    async def _backoff(self, attempt: int) -> None:
+        """Sleep with exponential backoff between retry attempts."""
+        delay = self.retry_backoff_seconds * (2 ** attempt)
+        if delay > 0:
+            await asyncio.sleep(delay)
+
+    def _validate_params(self, action: ActionObject, params: dict) -> str | None:
+        """Validate caller-supplied params against action's param schema.
+
+        Checks required presence, JSON-schema type compatibility, and rejects
+        unknown parameters that are not declared by the action.
+        """
+        declared = {p.name: p for p in action.params}
+
         for param in action.params:
             if param.required and param.name not in params:
                 return f"Missing required parameter: {param.name}"
+
+        for name, value in params.items():
+            schema = declared.get(name)
+            if schema is None:
+                return f"Unknown parameter: {name}"
+            if value is None:
+                if schema.required:
+                    return f"Parameter {name} must not be null"
+                continue
+            type_error = _validate_param_type(name, value, schema)
+            if type_error:
+                return type_error
+
         return None
 
     def _build_url(self, action: ActionObject, params: dict) -> str:
         """Build the full URL from base_url + url_template with path params."""
-        url = f"{action.base_url}{action.url_template}"
+        base = (action.base_url or "").rstrip("/")
+        template = action.url_template or ""
+        if template and not template.startswith("/"):
+            template = "/" + template
+        url = f"{base}{template}"
 
-        # Substitute path parameters
+        # Substitute path parameters (URL-encoded to prevent path injection)
         for param in action.params:
             if param.location == "path" and param.name in params:
-                url = url.replace(f"{{{param.name}}}", str(params[param.name]))
+                encoded = quote(str(params[param.name]), safe="")
+                url = url.replace(f"{{{param.name}}}", encoded)
 
         return url
 
@@ -166,7 +260,7 @@ class Executor:
         self,
         action: ActionObject,
         params: dict,
-        session: Optional[dict] = None,
+        session: dict | None = None,
     ) -> dict[str, str]:
         """Build request headers from action params and session."""
         headers: dict[str, str] = {}
@@ -193,11 +287,23 @@ class Executor:
                 query[param.name] = str(params[param.name])
         return query
 
-    def _build_body(self, action: ActionObject, params: dict) -> Optional[dict]:
-        """Build request body from body params."""
+    def _build_body(self, action: ActionObject, params: dict) -> dict | None:
+        """Build request body from body params.
+
+        A single body parameter whose type is ``object`` is sent as the raw
+        JSON body (allowing nested payloads); otherwise body params are
+        assembled into a flat JSON object.
+        """
         body_params = [p for p in action.params if p.location == "body"]
         if not body_params:
             return None
+
+        if (
+            len(body_params) == 1
+            and body_params[0].type == "object"
+            and isinstance(params.get(body_params[0].name), dict)
+        ):
+            return params[body_params[0].name]
 
         body: dict[str, Any] = {}
         for param in body_params:
@@ -205,3 +311,44 @@ class Executor:
                 body[param.name] = params[param.name]
 
         return body if body else None
+
+
+def _validate_param_type(name: str, value: Any, schema: ParamSchema) -> str | None:
+    """Validate a single parameter value against its declared JSON type."""
+    expected = (schema.type or "string").lower()
+    if expected not in VALID_PARAM_TYPES:
+        return None
+
+    if expected == "string" and not isinstance(value, str):
+        return f"Parameter {name} must be a string"
+    if expected == "integer" and (isinstance(value, bool) or not isinstance(value, int)):
+        return f"Parameter {name} must be an integer"
+    if expected == "number" and (
+        isinstance(value, bool) or not isinstance(value, (int, float))
+    ):
+        return f"Parameter {name} must be a number"
+    if expected == "boolean" and not isinstance(value, bool):
+        return f"Parameter {name} must be a boolean"
+    if expected == "object" and not isinstance(value, dict):
+        return f"Parameter {name} must be an object"
+    if expected == "array" and not isinstance(value, list):
+        return f"Parameter {name} must be an array"
+
+    return None
+
+
+def _collect_response_headers(response: httpx.Response) -> dict[str, str]:
+    """Collect response headers, preserving multiple Set-Cookie values.
+
+    httpx exposes duplicate headers through ``get_list``. Multiple Set-Cookie
+    headers are joined with newlines so the session manager can parse each
+    cookie individually.
+    """
+    headers = dict(response.headers)
+    try:
+        set_cookies = response.headers.get_list("set-cookie")
+    except Exception:
+        set_cookies = []
+    if len(set_cookies) > 1:
+        headers["set-cookie"] = "\n".join(set_cookies)
+    return headers

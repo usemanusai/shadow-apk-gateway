@@ -1,0 +1,98 @@
+name: Analyze APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      apk_url:
+        description: "HTTP(S) URL of the APK to analyze"
+        required: true
+        type: string
+      baseline_catalog:
+        description: "Optional path in the repo to a baseline catalog.json for diffing"
+        required: false
+        default: ""
+        type: string
+      skip_dynamic:
+        description: "Skip dynamic analysis (emulator + Frida)"
+        required: false
+        default: true
+        type: boolean
+      fail_on_breaking:
+        description: "Fail the workflow when breaking API changes are detected"
+        required: false
+        default: false
+        type: boolean
+  repository_dispatch:
+    types: [apk-analysis]
+  schedule:
+    - cron: "0 3 * * 1"
+
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Resolve APK source
+        id: apk
+        env:
+          INPUT_APK_URL: ${{ inputs.apk_url }}
+          EVENT_APK_URL: ${{ github.event.client_payload.apk_url }}
+        run: |
+          APK_URL="${INPUT_APK_URL:-$EVENT_APK_URL}"
+          if [ -z "$APK_URL" ]; then
+            echo "::error::No APK URL provided (set workflow input apk_url or client_payload.apk_url)"
+            exit 1
+          fi
+          echo "apk_url=$APK_URL" >> "$GITHUB_OUTPUT"
+
+      - name: Run analysis pipeline
+        env:
+          APK_URL: ${{ steps.apk.outputs.apk_url }}
+          BASELINE: ${{ inputs.baseline_catalog }}
+          SKIP_DYNAMIC: ${{ inputs.skip_dynamic }}
+          FAIL_ON_BREAKING: ${{ inputs.fail_on_breaking }}
+        run: |
+          ARGS=(--apk "$APK_URL" --out-dir artifacts)
+          if [ -n "$BASELINE" ]; then
+            ARGS+=(--baseline "$BASELINE")
+          fi
+          if [ "$SKIP_DYNAMIC" = "true" ]; then
+            ARGS+=(--skip-dynamic)
+          fi
+          if [ "$FAIL_ON_BREAKING" = "true" ]; then
+            ARGS+=(--fail-on-breaking)
+          fi
+          python scripts/ci_analyze.py "${ARGS[@]}"
+
+      - name: Publish job summary
+        if: always()
+        run: |
+          if [ -f artifacts/summary.md ]; then
+            cat artifacts/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload analysis artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-analysis-artifacts
+          path: artifacts/
+          if-no-files-found: warn
+          retention-days: 30

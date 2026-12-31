@@ -5,7 +5,6 @@ from pathlib import Path
 
 from packages.core_schema.models.action_catalog import ActionCatalog
 
-
 QUICKSTART_CATALOG = Path(__file__).resolve().parent.parent / "examples" / "quickstart" / "catalog.json"
 
 

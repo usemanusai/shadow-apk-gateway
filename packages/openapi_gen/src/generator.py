@@ -7,8 +7,8 @@ Only includes actions that are approved and above the confidence threshold.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
-from typing import Any, Optional
+from dataclasses import dataclass
+from typing import Any
 
 import yaml
 
@@ -28,7 +28,7 @@ class OpenAPIGenConfig:
 
 def generate_openapi(
     catalog: ActionCatalog,
-    config: Optional[OpenAPIGenConfig] = None,
+    config: OpenAPIGenConfig | None = None,
 ) -> dict:
     """Generate an OpenAPI 3.1 spec from an ActionCatalog.
 
@@ -124,7 +124,7 @@ def generate_openapi(
 
 def generate_openapi_json(
     catalog: ActionCatalog,
-    config: Optional[OpenAPIGenConfig] = None,
+    config: OpenAPIGenConfig | None = None,
     indent: int = 2,
 ) -> str:
     """Generate OpenAPI spec as JSON string."""
@@ -134,7 +134,7 @@ def generate_openapi_json(
 
 def generate_openapi_yaml(
     catalog: ActionCatalog,
-    config: Optional[OpenAPIGenConfig] = None,
+    config: OpenAPIGenConfig | None = None,
 ) -> str:
     """Generate OpenAPI spec as YAML string."""
     spec = generate_openapi(catalog, config)

@@ -5,9 +5,6 @@ Uses keyword rules and heuristics to enrich ActionObjects with metadata.
 
 from __future__ import annotations
 
-import re
-from typing import Optional
-
 from packages.core_schema.models.action_object import AuthType, ParamSchema
 from packages.core_schema.models.raw_finding import RawStaticFinding
 from packages.core_schema.models.trace_record import TraceRecord
@@ -45,7 +42,7 @@ def infer_risk_tags(
 
         # Check response body for token patterns
         if trace.response_body_parsed and isinstance(trace.response_body_parsed, dict):
-            body_keys = {k.lower() for k in trace.response_body_parsed.keys()}
+            body_keys = {k.lower() for k in trace.response_body_parsed}
             if body_keys & {"token", "access_token", "refresh_token", "id_token", "jwt"}:
                 tags.add("login")
 
@@ -56,7 +53,7 @@ def infer_risk_tags(
 
     for trace in trace_records:
         if trace.request_body_parsed and isinstance(trace.request_body_parsed, dict):
-            body_keys = {k.lower() for k in trace.request_body_parsed.keys()}
+            body_keys = {k.lower() for k in trace.request_body_parsed}
             if body_keys & {"amount", "price", "card_number", "card", "payment_method", "cvv"}:
                 tags.add("payment")
 
@@ -68,12 +65,12 @@ def infer_risk_tags(
     # Device binding detection
     device_binding_headers = {"x-device-id", "x-android-id", "x-advertising-id"}
     for trace in trace_records:
-        header_keys_lower = {k.lower() for k in trace.request_headers.keys()}
+        header_keys_lower = {k.lower() for k in trace.request_headers}
         if header_keys_lower & device_binding_headers:
             tags.add("device_binding")
 
         if trace.request_body_parsed and isinstance(trace.request_body_parsed, dict):
-            body_keys = {k.lower() for k in trace.request_body_parsed.keys()}
+            body_keys = {k.lower() for k in trace.request_body_parsed}
             if body_keys & {"android_id", "device_id", "advertising_id", "build_fingerprint"}:
                 tags.add("device_binding")
 
@@ -123,7 +120,7 @@ def infer_pagination(
     url_template: str,
     trace_records: list[TraceRecord],
     params: list[ParamSchema],
-) -> tuple[Optional[bool], Optional[str]]:
+) -> tuple[bool | None, str | None]:
     """Infer whether an endpoint is paginated and what pattern it uses."""
     url_lower = url_template.lower()
     param_names = {p.name.lower() for p in params}
@@ -141,7 +138,7 @@ def infer_pagination(
     # Check response bodies for pagination metadata
     for trace in trace_records:
         if trace.response_body_parsed and isinstance(trace.response_body_parsed, dict):
-            body_keys = {k.lower() for k in trace.response_body_parsed.keys()}
+            body_keys = {k.lower() for k in trace.response_body_parsed}
 
             if "next_cursor" in body_keys or "cursor" in body_keys:
                 return True, "cursor"
@@ -153,7 +150,7 @@ def infer_pagination(
     return None, None
 
 
-def infer_idempotency(method: str) -> Optional[bool]:
+def infer_idempotency(method: str) -> bool | None:
     """Infer idempotency based on HTTP method.
 
     GET, PUT, DELETE, HEAD are idempotent.
