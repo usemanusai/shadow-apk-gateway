@@ -8,9 +8,9 @@
 // (MJPEG baseline stream + on-demand H.264 `screenrecord` live stream),
 // real shell (guarded), real uiautomator UI dumps for element probing.
 //
-// Ports (damru-service owns 3010/3011 — do not collide):
-//   :3012 socket.io (public via Caddy ?XTransformPort=3012)
-//   :3013 internal REST (localhost-only, consumed by the Next.js API routes)
+// Ports (damru-service owns 17310/17311 — do not collide):
+//   :17312 socket.io (public via Caddy ?XTransformPort=17312)
+//   :17313 internal REST (localhost-only, consumed by the Next.js API routes)
 //
 // Socket events: device:status · device:frame · device:live-chunk ·
 //                device:event · device:apps · device:boot · presence:count
@@ -81,8 +81,8 @@ if (!acquireSingletonLock()) {
 }
 
 // ── Constants ────────────────────────────────────────────────────────────────
-const SOCKET_PORT = Number(process.env.DEVICE_SOCKET_PORT ?? 3012);
-const REST_PORT = Number(process.env.DEVICE_REST_PORT ?? 3013);
+const SOCKET_PORT = Number(process.env.DEVICE_SOCKET_PORT ?? 17312);
+const REST_PORT = Number(process.env.DEVICE_REST_PORT ?? 17313);
 const ADB =
   process.env.ADB_BIN ??
   (process.env.ANDROID_SDK_ROOT

@@ -64,11 +64,11 @@ RUN mkdir -p /app/output /app/data /app/skills
 ENV PYTHONPATH=/app
 
 # Expose gateway port
-EXPOSE 8080
+EXPOSE 18473
 
 # Health check against the auth-exempt /health endpoint
 HEALTHCHECK --interval=30s --timeout=5s --retries=3 \
-    CMD curl -f http://localhost:8080/health || exit 1
+    CMD curl -f http://localhost:18473/health || exit 1
 
 # Run the gateway
-CMD ["uvicorn", "apps.gateway.src.main:app", "--host", "0.0.0.0", "--port", "8080"]
+CMD ["uvicorn", "apps.gateway.src.main:app", "--host", "0.0.0.0", "--port", "18473"]

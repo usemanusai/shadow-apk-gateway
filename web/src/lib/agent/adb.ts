@@ -10,7 +10,7 @@
 // op and was the root cause of the "very slow" console round — a VLM ReAct
 // loop issuing 5 actions would spend 5–10 s in process spawns alone and each
 // spawn competes for the single TCG vCPU with the emulator itself. All ops
-// therefore route through the device-service (:3013) which owns the persistent
+// therefore route through the device-service (:17313) which owns the persistent
 // adb bridge with the scrcpy control-socket fast path (~50 ms injection) and
 // a marker-based interactive `adb shell` channel fallback (~150 ms). The
 // service-side `escapeInputText` performs the adb `%s` space encoding and

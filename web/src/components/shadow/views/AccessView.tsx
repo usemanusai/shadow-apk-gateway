@@ -443,7 +443,7 @@ export function AccessView() {
             </h3>
             <CodeBlock
               maxHeight="11rem"
-              code={`curl -X POST localhost:8080/apps/{app_id}/actions/{action_id}/execute \\
+              code={`curl -X POST localhost:18473/apps/{app_id}/actions/{action_id}/execute \\
   -H "X-Api-Key: sk_live_…" \\
   -H "Content-Type: application/json" \\
   -d '{"params": {"user_id": 42}}'`}

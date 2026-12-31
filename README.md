@@ -52,21 +52,21 @@ pip install -e ".[dev]"
 
 # Point the gateway to the sample catalog
 export GATEWAY_CATALOGS_DIR=examples/quickstart
-uvicorn apps.gateway.src.main:app --host 0.0.0.0 --port 8080
+uvicorn apps.gateway.src.main:app --host 0.0.0.0 --port 18473
 
 # Verify
-curl http://localhost:8080/health
-curl http://localhost:8080/apps
-curl http://localhost:8080/apps/quickstart-demo/actions
+curl http://localhost:18473/health
+curl http://localhost:18473/apps
+curl http://localhost:18473/apps/quickstart-demo/actions
 
 # OpenAPI spec
-curl http://localhost:8080/apps/quickstart-demo/spec.json | jq .
+curl http://localhost:18473/apps/quickstart-demo/spec.json | jq .
 ```
 
 ### Execute an action through the gateway
 
 ```bash
-curl -X POST http://localhost:8080/apps/quickstart-demo/actions/qs-action-get-users/execute \
+curl -X POST http://localhost:18473/apps/quickstart-demo/actions/qs-action-get-users/execute \
   -H "Content-Type: application/json" \
   -d '{
     "params": {
@@ -269,7 +269,7 @@ The diff reports added, removed, and changed actions (parameters, auth requireme
 
 ```bash
 # Start the API server locally
-uvicorn apps.gateway.src.main:app --host 0.0.0.0 --port 8080
+uvicorn apps.gateway.src.main:app --host 0.0.0.0 --port 18473
 ```
 
 ### Auto-load catalogs from a directory
@@ -278,7 +278,7 @@ If you have one or more `catalog.json` files in a folder (e.g. `./output`), you 
 
 ```bash
 export GATEWAY_CATALOGS_DIR=./output
-uvicorn apps.gateway.src.main:app --host 0.0.0.0 --port 8080
+uvicorn apps.gateway.src.main:app --host 0.0.0.0 --port 18473
 ```
 
 Then visit `/apps` to confirm they are loaded.
@@ -311,7 +311,7 @@ Then visit `/apps` to confirm they are loaded.
 `POST /jobs` accepts either a local `apk_path` or an HTTP(S) `apk_url` (exactly one):
 
 ```bash
-curl -X POST http://localhost:8080/jobs \
+curl -X POST http://localhost:18473/jobs \
   -H "Content-Type: application/json" \
   -d '{
     "apk_url": "https://example.com/app.apk",
@@ -325,7 +325,7 @@ The pipeline runs in the background (bounded by `GATEWAY_MAX_CONCURRENT_JOBS`, d
 ### Example: Execute a Discovered Action
 
 ```bash
-curl -X POST http://localhost:8080/apps/abc123/actions/action-001/execute \
+curl -X POST http://localhost:18473/apps/abc123/actions/action-001/execute \
   -H "Content-Type: application/json" \
   -d '{
     "params": {
@@ -344,8 +344,8 @@ The gateway generates OpenAPI 3.1 specs on the fly:
 
 ```bash
 # Via the gateway
-curl http://localhost:8080/apps/{app_id}/spec.json | jq .
-curl http://localhost:8080/apps/{app_id}/spec.yaml
+curl http://localhost:18473/apps/{app_id}/spec.json | jq .
+curl http://localhost:18473/apps/{app_id}/spec.yaml
 
 # Via the Review CLI (to disk)
 python -m apps.gateway.src.review_cli export ./output/catalog.json
@@ -672,14 +672,14 @@ The `Analyze APK` GitHub Actions workflow (`.github/workflows/analyze-apk.yml`) 
 
 ## 🖥️ Web Console
 
-The repository ships a production Next.js 16 + React 19 + Tailwind + shadcn console with 13 views (Dashboard, Apps, Actions, Review, Replay/Diff, Scenarios/Mock Lab, Analytics, Audit, Keys, Jobs/Pipeline, Templates, Phone, Damru, Access, Docs). The console is a UI + BFF; the Python gateway owns the catalog, execution, audit, keys, sessions, jobs, scenarios, and Damru state.
+The repository ships a production Next.js 16 + React 19 + Tailwind + shadcn console with 14 views (Dashboard, Analytics, Apps & Actions, APK Diffing, Review Queue, Pipeline, Runtime Skills, Stealth Lab, Templates, Real Phone, OpenAPI & Sessions, Access & Keys, Audit Trail, Docs & FAQ). The console is a UI + BFF; the Python gateway owns the catalog, execution, audit, keys, sessions, jobs, scenarios, and Damru state.
 
 ### Architecture
 
 - **Python gateway (<code>apps/gateway/src/console/</code>)** — SQLite console store (<code>GATEWAY_DATA_DIR/console.db</code>) plus the existing catalog/executor/job manager. All <code>/api/*</code> console endpoints live here.
 - **Next.js console (<code>web/</code>)** — UI, workflow templates/runs and pilot chat (Prisma SQLite), the OpenAI/Anthropic-compatible <code>/v1/*</code> AI gateway, and device/agent routes. A runtime catch-all proxy (<code>src/app/api/[...path]/route.ts</code>) forwards every other <code>/api/*</code> call to <code>GATEWAY_URL</code>.
 - **AI gateway** — OpenProxy OpenAI-compatible inference (<code>OPENPROXY_BASE_URL</code>, <code>OPENPROXY_API_KEY</code>). The model catalog is fetched live from OpenProxy <code>/models</code> (60s cache); keys are verified and metered through the Python gateway (<code>/api/keys/verify</code>, <code>/api/keys/usage</code>); compiled apk2skill skills are exposed alongside models and routed to the Python runtime.
-- **Mini-services (Bun)** — <code>device-service</code> (real adb/uiautomator device plane, ports 3012/3013), <code>damru-service</code> (live-only Damru stealth farm, ports 3010/3011), and <code>pipeline-ws</code> (job progress push, port 3003). Nothing is simulated: when a device or Damru host is offline, the operations fail with real errors.
+- **Mini-services (Bun)** — <code>device-service</code> (real adb/uiautomator device plane, ports 17312/17313), <code>damru-service</code> (live-only Damru stealth farm, ports 17310/17311), and <code>pipeline-ws</code> (job progress push, port 17303). Nothing is simulated: when a device or Damru host is offline, the operations fail with real errors.
 
 ### Run locally
 
@@ -687,14 +687,14 @@ The repository ships a production Next.js 16 + React 19 + Tailwind + shadcn cons
 # 1. Python gateway (terminal 1)
 pip install -e ".[dev]"
 export GATEWAY_CATALOGS_DIR=examples/quickstart
-uvicorn apps.gateway.src.main:app --host 127.0.0.1 --port 8080
+uvicorn apps.gateway.src.main:app --host 127.0.0.1 --port 18473
 
 # 2. Console (terminal 2)
 cd web
 cp .env.example .env          # set OPENPROXY_API_KEY for AI features
 pnpm install
 pnpm db:push                  # creates web/data/console.db
-pnpm dev                      # http://localhost:3000
+pnpm dev                      # http://localhost:17321
 
 # 3. Mini-services (terminal 3, optional — needs Bun + Android device/emulator)
 pnpm services
@@ -705,12 +705,56 @@ pnpm services
 | Variable | Purpose |
 | --- | --- |
 | <code>DATABASE_URL</code> | Prisma SQLite URL for workflow templates/runs + pilot chat (default <code>file:../data/console.db</code>, resolved from <code>prisma/</code>). |
-| <code>GATEWAY_URL</code> | Python gateway base URL (default <code>http://127.0.0.1:8080</code>). |
+| <code>GATEWAY_URL</code> | Python gateway base URL (default <code>http://127.0.0.1:18473</code>). |
 | <code>GATEWAY_API_KEY</code> | Optional operator key sent by server-side console helpers. |
 | <code>OPENPROXY_BASE_URL</code> / <code>OPENPROXY_API_KEY</code> | OpenProxy OpenAI-compatible inference endpoint and key. |
 | <code>OPENPROXY_MODEL</code> / <code>OPENPROXY_VISION_MODEL</code> | Default text/vision routes (default <code>auto</code>). |
-| <code>DEVICE_SERVICE_URL</code> / <code>DAMRU_SERVICE_URL</code> | Mini-service REST endpoints (defaults <code>http://127.0.0.1:3013</code> / <code>:3011</code>). |
+| <code>DEVICE_SERVICE_URL</code> / <code>DAMRU_SERVICE_URL</code> | Mini-service REST endpoints (defaults <code>http://127.0.0.1:17313</code> / <code>:17311</code>). |
 | <code>NEXT_PUBLIC_PIPELINE_SOCKET_URL</code> / <code>NEXT_PUBLIC_DAMRU_SOCKET_URL</code> | Browser socket.io endpoints (defaults use the Caddy <code>XTransformPort</code> proxy). |
+
+### Pipeline & Runtime Skills
+
+The Pipeline view is wired to the real apk2skill pipeline in the Python gateway — no mock jobs or fake progress:
+
+- **Real upload** — the selected `.apk` is posted as multipart form data to `POST /api/jobs` (field `apk`), together with `profile` (`api` | `uichat` | `both`), `skip_dynamic`, `skip_review`, optional `device_serial`, `vision_model` and `webhook_url`.
+- **Live progress** — socket.io (`pipeline-ws`, port 17303) pushes snapshots/progress/log/finished frames; the expanded job also subscribes to the gateway SSE stream (`GET /api/jobs/{id}/events`), with 1.5 s polling as a fallback.
+- **Artifacts** — completed jobs expose `skillId`, `verified`, `verifiedDynamically`, `needsHuman`, `warnings`, `elapsedSeconds`, `outputKind`, `outputName` and direct links to `SKILL.md`, `skill.json`, the artifact ZIP, `job.log` and the full result JSON.
+- **Runtime Skills view** — lists every compiled skill from `GET /api/skills`, runs static verification (`POST /api/skills/{id}/verify`), opens the MCP setup dialog (`GET /api/skills/{id}/mcp`) and links to the matching app catalog.
+- **MCP setup** — the dialog renders the real `apk2skill serve-mcp` config and setup guide for the 8 runtime tools (`list_available_apps`, `get_app_state`, `new_chat`, `send_prompt`, `stop_generation`, `get_latest_response`, `select_model`, `attach_file`).
+
+Console API endpoints used by the UI:
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `POST` | `/api/jobs` | Submit a job (multipart `apk`/`apk_file`/`file`, or JSON `apk_path`/`apk_url`) |
+| `GET` | `/api/jobs` | List jobs with full pipeline/skill fields |
+| `GET` | `/api/jobs/{id}` | One job DTO |
+| `GET` | `/api/jobs/{id}/result` | Browser-compatible result payload |
+| `GET` | `/api/jobs/{id}/events` | SSE stream (`stage`, `complete`, `failed`, `done`) |
+| `GET` | `/api/jobs/{id}/log` | Captured job log |
+| `GET` | `/api/jobs/{id}/artifact` | ZIP bundle of the job output |
+| `GET` | `/api/skills` | List compiled runtime skills |
+| `GET` | `/api/skills/{id}` | Skill spec JSON |
+| `GET` | `/api/skills/{id}/skill.md` | Raw `SKILL.md` |
+| `GET` | `/api/skills/{id}/mcp` | MCP config + setup guide + tool list |
+| `POST` | `/api/skills/{id}/verify` | Static or device verification |
+| `GET` | `/api/apps/{id}/skill.md` | Latest compiled skill for an app |
+
+### Ports
+
+All defaults are custom, non-standard ports:
+
+| Service | Port |
+| --- | --- |
+| Python gateway | `18473` |
+| Next.js console | `17321` |
+| pipeline-ws (socket.io) | `17303` |
+| Damru socket / REST | `17310` / `17311` |
+| Device socket / REST | `17312` / `17313` |
+| Caddy (`web/Caddyfile`) | `17381` |
+| apk2skill MCP HTTP | `17382` |
+| apk2skill runtime API | `18474` |
+| Emulator host mappings | `17354` (ADB 5555) / `17355` (console 5554) |
 
 ### Verification
 
@@ -731,7 +775,7 @@ docker compose -f docker-compose.yml -f docker-compose.static.yml up --build
 docker compose --profile console up --build
 ~~~
 
-The <code>web</code> service builds the standalone Next.js image (<code>web/Dockerfile</code>), <code>web-migrate</code> pushes the Prisma schema into the <code>web-data</code> volume, and <code>mini-services</code> builds <code>web/Dockerfile.services</code>. The console is at http://localhost:3000 and the gateway at http://localhost:8080.
+The <code>web</code> service builds the standalone Next.js image (<code>web/Dockerfile</code>), <code>web-migrate</code> pushes the Prisma schema into the <code>web-data</code> volume, and <code>mini-services</code> builds <code>web/Dockerfile.services</code>. The console is at http://localhost:17321 and the gateway at http://localhost:18473.
 
 ---
 
@@ -744,9 +788,9 @@ docker compose -f docker-compose.yml -f docker-compose.static.yml up --build
 # Full console profile: adds the Bun mini-services (needs host ADB + Docker socket)
 docker compose --profile console up --build
 
-# Gateway available at http://localhost:8080
-# Console available at http://localhost:3000
-# API docs at http://localhost:8080/docs
+# Gateway available at http://localhost:18473
+# Console available at http://localhost:17321
+# API docs at http://localhost:18473/docs
 ```
 
 The gateway image includes:
@@ -766,23 +810,23 @@ The console image (`web/Dockerfile`) is a multi-stage Next.js 16 standalone buil
 # Start gateway + runtime with the uichat profile
 docker compose --profile uichat up --build
 
-# Runtime API at http://localhost:8000/v1
-# Health check at http://localhost:8000/health (auth-exempt)
+# Runtime API at http://localhost:18474/v1
+# Health check at http://localhost:18474/health (auth-exempt)
 # Skills are shared between gateway and runtime through the `skills` named volume
 ```
 
 The image includes the `adb` client and the `uichat` Python extras (`uiautomator2`, `adbutils`, `Pillow`, `mcp`), so the runtime can drive a device. Connect a device or emulator to the container with one of:
 
 ```bash
-# Emulator running on the host (port 5555 published by the emulator service or a local AVD)
-docker compose exec runtime adb connect host.docker.internal:5555
+# Emulator running on the host (port 17354 published by the emulator service or a local AVD)
+docker compose exec runtime adb connect host.docker.internal:17354
 docker compose exec runtime adb devices
 
 # Or pass a USB device through to the container (Linux hosts)
 # add to the runtime service: devices: ["/dev/bus/usb:/dev/bus/usb"]
 ```
 
-The runtime reloads the skills registry automatically when `SKILL.md` files change in the shared volume, so a skill compiled by the gateway becomes available on port 8000 without a restart. To copy compiled skills to the host:
+The runtime reloads the skills registry automatically when `SKILL.md` files change in the shared volume, so a skill compiled by the gateway becomes available on port 18474 without a restart. To copy compiled skills to the host:
 
 ```bash
 docker compose cp gateway:/app/skills ./skills
@@ -821,7 +865,7 @@ apk2skill verify ./skills/chat-android/SKILL.md --static-only
 apk2skill serve-mcp --skills-dir ./skills
 
 # Serve the OpenAI-compatible REST API
-apk2skill serve-api --skills-dir ./skills --host 0.0.0.0 --port 8000
+apk2skill serve-api --skills-dir ./skills --host 0.0.0.0 --port 18474
 ```
 
 ### Gateway API
@@ -849,7 +893,7 @@ All `/v1/*` routes are also mounted on the gateway itself, so a single process c
 
 ### MCP server
 
-`apk2skill serve-mcp` exposes 8 tools: `list_available_apps`, `get_app_state`, `new_chat`, `send_prompt`, `stop_generation`, `get_latest_response`, `select_model`, and `attach_file`. Transport is stdio by default; pass `--transport http --port 8081` for streamable HTTP.
+`apk2skill serve-mcp` exposes 8 tools: `list_available_apps`, `get_app_state`, `new_chat`, `send_prompt`, `stop_generation`, `get_latest_response`, `select_model`, and `attach_file`. Transport is stdio by default; pass `--transport http --port 17382` for streamable HTTP.
 
 ### Vision fallback (OpenProxy Gate 1)
 
@@ -865,7 +909,7 @@ The fallback is optional. Without `OPENPROXY_API_KEY` only vision resolution is 
 
 ### Browser-side static compilation
 
-`apk-skill-project` can compile a static-only `SKILL.md` entirely in the browser (`ui/skill-md/runtime-skill.js`) when the gateway is unreachable, and submits gateway jobs (`POST /jobs/upload`, `profile=uichat`) when it is. Both paths produce the same `SkillSpec` format.
+`apk-skill-project` can compile a static-only `SKILL.md` entirely in the browser (`ui/skill-md/runtime-skill.js`) when the gateway is unreachable, and submits gateway jobs (`POST /jobs/upload`, `profile=uichat`) when it is. Both paths produce the same `SkillSpec` format. The gateway root routes (`/jobs/upload`, `/jobs/{id}/result`, `/jobs/{id}/artifact`, `/skills`) and the console API (`/api/jobs`, `/api/skills`) share the same `JobManager` and `SkillRegistry`, so the standalone editor and the web console consume identical pipeline results.
 
 ### CI
 

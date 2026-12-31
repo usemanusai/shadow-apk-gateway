@@ -31,7 +31,7 @@ class ReplayConfig:
     """Configuration for HAR replay."""
 
     speed_multiplier: float = 1.0  # 1.0 = original timing, 2.0 = double speed
-    gateway_base_url: str = "http://localhost:8080"
+    gateway_base_url: str = "http://localhost:18473"
     gateway_app_id: str = ""
     tenant_id: str = "default"
     timeout: float = 30.0

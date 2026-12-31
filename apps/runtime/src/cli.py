@@ -150,7 +150,7 @@ def verify_command(skill_md: str, device: str | None, static_only: bool) -> None
     show_default=True,
     type=click.Choice(["stdio", "http"]),
 )
-@click.option("--port", default=8081, show_default=True, type=int)
+@click.option("--port", default=17382, show_default=True, type=int)
 def serve_mcp_command(skills_dir: str, transport: str, port: int) -> None:
     """Serve compiled skills over MCP (stdio or streamable HTTP)."""
     registry = SkillRegistry(skills_dir)
@@ -161,7 +161,7 @@ def serve_mcp_command(skills_dir: str, transport: str, port: int) -> None:
 @cli.command("serve-api")
 @click.option("--skills-dir", default="skills", show_default=True)
 @click.option("--host", default="127.0.0.1", show_default=True)
-@click.option("--port", default=8000, show_default=True, type=int)
+@click.option("--port", default=18474, show_default=True, type=int)
 def serve_api_command(skills_dir: str, host: str, port: int) -> None:
     """Serve compiled skills over the OpenAI-compatible REST API."""
     import uvicorn

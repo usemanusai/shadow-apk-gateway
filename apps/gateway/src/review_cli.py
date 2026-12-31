@@ -486,7 +486,7 @@ def _export_postman(
         },
         "item": items,
         "variable": [
-            {"key": "baseUrl", "value": "http://localhost:8080"},
+            {"key": "baseUrl", "value": "http://localhost:18473"},
             {"key": "authToken", "value": ""},
         ],
     }
@@ -513,7 +513,7 @@ def _export_curl(
         f"# Catalog: {catalog.package_name} {catalog.version_name} ({catalog.app_id})",
         "set -euo pipefail",
         "",
-        'BASE_URL="${BASE_URL:-http://localhost:8080}"',
+        'BASE_URL="${BASE_URL:-http://localhost:18473}"',
         'AUTH_TOKEN="${AUTH_TOKEN:-}"',
         "",
     ]

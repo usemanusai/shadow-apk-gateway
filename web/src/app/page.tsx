@@ -9,6 +9,7 @@ import { AnalyticsView } from "@/components/shadow/views/AnalyticsView";
 import { AppsView } from "@/components/shadow/views/AppsView";
 import { ReviewView } from "@/components/shadow/views/ReviewView";
 import { PipelineView } from "@/components/shadow/views/PipelineView";
+import { SkillsView } from "@/components/shadow/views/SkillsView";
 import { SpecView } from "@/components/shadow/views/SpecView";
 import { AuditView } from "@/components/shadow/views/AuditView";
 import { DocsView } from "@/components/shadow/views/DocsView";
@@ -24,9 +25,9 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sh
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import type { StatsDTO } from "@/lib/types";
-import { Activity, BookOpen, Boxes, ClipboardCheck, Command, FileJson, Fingerprint, Github, GitCompareArrows, KeyRound, LayoutDashboard, Menu, Rocket, ScrollText, ShieldCheck, Smartphone, Waypoints } from "lucide-react";
+import { Activity, BookOpen, Boxes, ClipboardCheck, Command, FileJson, Fingerprint, Github, GitCompareArrows, KeyRound, LayoutDashboard, Menu, Rocket, ScrollText, ShieldCheck, Smartphone, Sparkles, Waypoints } from "lucide-react";
 
-type View = "dashboard" | "analytics" | "apps" | "diff" | "review" | "pipeline" | "damru" | "templates" | "phone" | "spec" | "access" | "audit" | "docs";
+type View = "dashboard" | "analytics" | "apps" | "diff" | "review" | "pipeline" | "skills" | "damru" | "templates" | "phone" | "spec" | "access" | "audit" | "docs";
 
 const NAV: { id: View; label: string; icon: React.ComponentType<{ className?: string }>; hint: string }[] = [
   { id: "dashboard", label: "Dashboard", icon: LayoutDashboard, hint: "1" },
@@ -35,6 +36,7 @@ const NAV: { id: View; label: string; icon: React.ComponentType<{ className?: st
   { id: "diff", label: "APK Diffing", icon: GitCompareArrows, hint: "4" },
   { id: "review", label: "Review Queue", icon: ClipboardCheck, hint: "5" },
   { id: "pipeline", label: "Pipeline", icon: Rocket, hint: "6" },
+  { id: "skills", label: "Runtime Skills", icon: Sparkles, hint: "" },
   { id: "damru", label: "Stealth Lab", icon: Fingerprint, hint: "7" },
   { id: "templates", label: "Templates", icon: Waypoints, hint: "" },
   { id: "phone", label: "Real Phone", icon: Smartphone, hint: "" },
@@ -50,7 +52,7 @@ const NAV: { id: View; label: string; icon: React.ComponentType<{ className?: st
 const VIEW_BY_HINT = new Map(NAV.filter((n) => /^[0-9]$/.test(n.hint)).map((n) => [n.hint, n.id]));
 const GOTO_KEYS = new Map<string, View>([
   ["d", "dashboard"], ["a", "analytics"], ["c", "apps"], ["f", "diff"], ["r", "review"],
-  ["p", "pipeline"], ["s", "damru"], ["t", "templates"], ["v", "phone"], ["o", "spec"], ["k", "access"], ["l", "audit"], ["h", "docs"],
+  ["p", "pipeline"], ["u", "skills"], ["s", "damru"], ["t", "templates"], ["v", "phone"], ["o", "spec"], ["k", "access"], ["l", "audit"], ["h", "docs"],
 ]);
 
 function NavList({ view, badge, onNavigate }: { view: View; badge: string | null; onNavigate: (v: View) => void }) {
@@ -98,7 +100,7 @@ const SHORTCUT_GROUPS: { title: string; keys: { k: string; d: string }[] }[] = [
     title: "Navigation",
     keys: [
       { k: "1 … 0", d: "jump to view by number (dashboard…audit)" },
-      { k: "g then d/a/c/f/r/p/s/t/v/o/k/l/h", d: "goto dashboard / analytics / catalog / diff / review / pipeline / stealth lab / templates / virtual phone / openapi / keys / audit / docs" },
+      { k: "g then d/a/c/f/r/p/u/s/t/v/o/k/l/h", d: "goto dashboard / analytics / catalog / diff / review / pipeline / runtime skills / stealth lab / templates / virtual phone / openapi / keys / audit / docs" },
       { k: "⌘K or /", d: "open command palette & global action search" },
       { k: "?", d: "show this shortcuts overlay" },
       { k: "Esc", d: "close overlays & drawers" },
@@ -328,6 +330,7 @@ export default function Page() {
               {view === "diff" && <DiffView onOpenAction={openAction} />}
               {view === "review" && <ReviewView onOpenAction={openAction} />}
               {view === "pipeline" && <PipelineView onNavigate={navigate} />}
+              {view === "skills" && <SkillsView onNavigate={navigate} />}
               {view === "damru" && (
                 <DamruView
                   onOpenAction={openAction}

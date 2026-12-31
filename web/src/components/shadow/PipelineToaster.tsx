@@ -17,8 +17,19 @@ import { toast } from "@/hooks/use-toast";
 import { ToastAction } from "@/components/ui/toast";
 import { Rocket } from "lucide-react";
 
-type FinishedEvt = { id: string; appId: string | null; actionsFound: number | null; appName: string | null };
-type SnapshotEvt = { jobs: { id: string; status: string; fileName: string; mode: string }[]; at: string };
+type FinishedEvt = {
+  id: string;
+  appId: string | null;
+  actionsFound: number | null;
+  appName: string | null;
+  skillId?: string | null;
+  profile?: string | null;
+  verified?: boolean;
+  needsHuman?: boolean;
+  warnings?: string[];
+  failed?: boolean;
+};
+type SnapshotEvt = { jobs: { id: string; status: string; fileName: string; mode: string; profile?: string; skillId?: string | null }[]; at: string };
 
 export type ActivityKind = "started" | "finished" | "failed";
 
@@ -28,6 +39,8 @@ export interface ActivityEvent {
   jobId: string;
   fileName: string;
   mode?: string;
+  profile?: string;
+  skillId?: string | null;
   appName: string | null;
   appId: string | null;
   actionsFound: number | null;
@@ -109,7 +122,7 @@ export function usePipelineEvents(onNavigate?: (v: string, appId?: string) => vo
   useEffect(() => {
     // NOTE: do NOT pass a custom path — the default /socket.io request path keeps
     // the XTransformPort query intact through the Caddy gateway.
-    const socket = io(process.env.NEXT_PUBLIC_PIPELINE_SOCKET_URL ?? "/?XTransformPort=3003", { reconnectionDelayMax: 8000, timeout: 6000, forceNew: true });
+    const socket = io(process.env.NEXT_PUBLIC_PIPELINE_SOCKET_URL ?? "/?XTransformPort=17303", { reconnectionDelayMax: 8000, timeout: 6000, forceNew: true });
     socketRef.current = socket;
 
     socket.on("connect", () => {
@@ -137,7 +150,7 @@ export function usePipelineEvents(onNavigate?: (v: string, appId?: string) => vo
           knownRunning.current.add(j.id);
           toast({
             title: "Pipeline started",
-            description: `${j.fileName} · ${j.mode} analysis queued`,
+            description: `${j.fileName} · ${j.profile ?? j.mode} analysis queued`,
           });
           addEvent({
             id: `started-${j.id}`,
@@ -145,6 +158,8 @@ export function usePipelineEvents(onNavigate?: (v: string, appId?: string) => vo
             jobId: j.id,
             fileName: j.fileName,
             mode: j.mode,
+            profile: j.profile,
+            skillId: j.skillId,
             appName: null,
             appId: null,
             actionsFound: null,
@@ -164,23 +179,32 @@ export function usePipelineEvents(onNavigate?: (v: string, appId?: string) => vo
     socket.on("pipeline:finished", (d: FinishedEvt) => {
       knownRunning.current?.delete(d.id);
       setRunningCount((c) => (c === null ? null : Math.max(0, c - 1)));
+      const failed = Boolean(d.failed);
+      const description = failed
+        ? `${d.appName ?? "Pipeline job"} failed — open the pipeline for logs`
+        : d.skillId
+          ? `${d.appName ?? "New app"} compiled runtime skill ${d.skillId}${d.verified ? " (verified)" : ""}`
+          : `${d.appName ?? "New app"} indexed · ${d.actionsFound ?? "?"} actions extracted`;
       toast({
-        title: "Pipeline finished ✓",
-        description: `${d.appName ?? "New app"} indexed · ${d.actionsFound ?? "?"} actions extracted`,
+        title: failed ? "Pipeline failed" : "Pipeline finished ✓",
+        description,
+        variant: failed ? "destructive" : undefined,
         action: onNavigate ? (
           <ToastAction
-            altText="Open the new app catalog"
-            onClick={() => (d.appId ? onNavigate("apps", d.appId) : onNavigate("pipeline"))}
+            altText={failed ? "Open pipeline logs" : d.skillId ? "Open runtime skills" : "Open the new app catalog"}
+            onClick={() => (failed ? onNavigate("pipeline") : d.skillId ? onNavigate("skills") : d.appId ? onNavigate("apps", d.appId) : onNavigate("pipeline"))}
           >
-            Open catalog
+            {failed ? "Open pipeline" : d.skillId ? "Open skills" : "Open catalog"}
           </ToastAction>
         ) : undefined,
       });
       addEvent({
         id: `finished-${d.id}`,
-        kind: "finished",
+        kind: failed ? "failed" : "finished",
         jobId: d.id,
         fileName: d.appName ?? "New app",
+        profile: d.profile ?? undefined,
+        skillId: d.skillId,
         appName: d.appName,
         appId: d.appId,
         actionsFound: d.actionsFound,

@@ -8,8 +8,8 @@
 // sessions — nothing is simulated.
 //
 // Ports:
-//   :3010 socket.io (public via Caddy ?XTransformPort=3010)
-//   :3011 internal REST for the Python gateway console API (localhost-only)
+//   :17310 socket.io (public via Caddy ?XTransformPort=17310)
+//   :17311 internal REST for the Python gateway console API (localhost-only)
 // REST:
 //   GET  /state · POST /workers/:serial/start|stop · POST /sessions
 // Socket events: damru:snapshot · damru:worker · damru:session
@@ -18,9 +18,9 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "http";
 import { Server, type Socket } from "socket.io";
 
-const PORT = Number(process.env.DAMRU_SOCKET_PORT ?? 3010);
-const REST_PORT = Number(process.env.DAMRU_REST_PORT ?? 3011);
-const GATEWAY_URL = (process.env.GATEWAY_URL ?? "http://127.0.0.1:8080").replace(/\/+$/, "");
+const PORT = Number(process.env.DAMRU_SOCKET_PORT ?? 17310);
+const REST_PORT = Number(process.env.DAMRU_REST_PORT ?? 17311);
+const GATEWAY_URL = (process.env.GATEWAY_URL ?? "http://127.0.0.1:18473").replace(/\/+$/, "");
 const DAMRU_PYTHON = process.env.DAMRU_PYTHON ?? "python3";
 const DAMRU_WORKERS_ENV = (process.env.DAMRU_WORKERS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
 

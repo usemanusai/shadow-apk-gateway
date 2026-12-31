@@ -21,13 +21,15 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 from cryptography.fernet import Fernet
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from apps.gateway.src.audit import AuditLogger
 from apps.gateway.src.console import diff as diff_engine
 from apps.gateway.src.console import dto as dto_mod
 from apps.gateway.src.console import keys as keys_mod
 from apps.gateway.src.console import signals as signals_mod
+from apps.gateway.src.console import skills as skills_mod
+from apps.gateway.src.console.job_stream import job_event_stream
 from apps.gateway.src.console.store import ConsoleStore, now_iso
 from apps.gateway.src.executor import ExecutionRequest, Executor
 from apps.gateway.src.jobs import JobError, JobManager
@@ -41,7 +43,7 @@ from packages.openapi_gen.src.generator import (
     generate_openapi_yaml,
 )
 
-DAMRU_REST = os.environ.get("DAMRU_SERVICE_URL", "http://127.0.0.1:3011")
+DAMRU_REST = os.environ.get("DAMRU_SERVICE_URL", "http://127.0.0.1:17311")
 
 SENSITIVE_PARAM_NAMES = frozenset(
     {
@@ -237,6 +239,7 @@ class ConsoleDeps:
     executor: Executor
     store: ConsoleStore
     data_dir: Path
+    skill_registry: Any = None
 
 
 def _source_ip(request: Request) -> str:
@@ -822,7 +825,7 @@ class ConsoleService:
         if catalog is None:
             return None
         config = OpenAPIGenConfig(
-            gateway_base_url=os.environ.get("GATEWAY_PUBLIC_URL", "http://localhost:8080"),
+            gateway_base_url=os.environ.get("GATEWAY_PUBLIC_URL", "http://localhost:18473"),
             min_confidence=0.0,
             include_unapproved=True,
         )
@@ -2049,6 +2052,107 @@ class ConsoleService:
         log_text = self.deps.job_manager.get_log(job_id)
         return dto_mod.to_job_dto(job.to_dict(), log_text.splitlines() if log_text else [])
 
+    def job_result(self, job_id: str) -> dict[str, Any] | None:
+        """Return the browser-compatible pipeline result for *job_id*."""
+        try:
+            return self.deps.job_manager.result(job_id)
+        except JobError:
+            return None
+
+    def job_log(self, job_id: str) -> str | None:
+        """Return the captured log for *job_id*, or None when unknown."""
+        if self.deps.job_manager.get(job_id) is None:
+            return None
+        return self.deps.job_manager.get_log(job_id)
+
+    def job_artifact(self, job_id: str) -> bytes | None:
+        """Return the ZIP artifact for *job_id*, or None when unavailable."""
+        try:
+            return self.deps.job_manager.artifact_zip(job_id)
+        except JobError:
+            return None
+
+    # ── Runtime skills (apk2skill) ───────────────────────────────────────
+
+    def _skill_registry(self) -> Any:
+        return getattr(self.deps, "skill_registry", None)
+
+    def list_skills(self) -> list[dict[str, Any]]:
+        registry = self._skill_registry()
+        if registry is None:
+            return []
+        out: list[dict[str, Any]] = []
+        for item in registry.list():
+            skill_id = str(item.get("skill_id") or "")
+            spec = registry.get(skill_id)
+            if spec is None:
+                continue
+            out.append(skills_mod.skill_summary(spec, item.get("path")))
+        out.sort(key=lambda s: s["skillId"])
+        return out
+
+    def get_skill(self, skill_id: str) -> dict[str, Any] | None:
+        registry = self._skill_registry()
+        if registry is None:
+            return None
+        spec = registry.get(skill_id)
+        if spec is None:
+            return None
+        return spec.model_dump(mode="json")
+
+    def skill_markdown(self, skill_id: str) -> str | None:
+        registry = self._skill_registry()
+        if registry is None:
+            return None
+        return registry.markdown(skill_id)
+
+    def skill_mcp(self, skill_id: str, device_serial: str | None = None) -> dict[str, Any] | None:
+        registry = self._skill_registry()
+        if registry is None:
+            return None
+        spec = registry.get(skill_id)
+        if spec is None:
+            return None
+        return skills_mod.build_mcp_payload(spec, registry.skills_dir, device_serial)
+
+    def app_skill_markdown(self, app_id: str) -> str | None:
+        registry = self._skill_registry()
+        if registry is None:
+            return None
+        catalog = self.deps.catalogs.get(app_id)
+        if catalog is None:
+            return None
+        spec = registry.resolve_by_package(catalog.package_name)
+        if spec is None:
+            return None
+        return registry.markdown(spec.frontmatter.skill_id)
+
+    def verify_skill(
+        self,
+        skill_id: str,
+        *,
+        static_only: bool = True,
+        device_serial: str | None = None,
+    ) -> tuple[dict[str, Any] | None, str | None]:
+        """Verify a compiled skill; returns (report, error)."""
+        registry = self._skill_registry()
+        if registry is None:
+            return None, "skill_registry_unavailable"
+        spec = registry.get(skill_id)
+        if spec is None:
+            return None, "skill_not_found"
+        from apps.analyzer.src.ui_device import DeviceError, create_device
+        from apps.gateway.src.skill_compiler import verify_skill as verify_skill_fn
+
+        device = None
+        if not static_only:
+            try:
+                device = create_device(device_serial)
+            except DeviceError as exc:
+                return None, str(exc)
+        report = verify_skill_fn(spec, device, static_only=static_only or device is None)
+        return skills_mod.verification_dto(report), None
+
     async def submit_job(self, request: Request) -> JSONResponse:
         _auth, denied = self._authorize(request, "execute", "/api/jobs", method="PIPELINE")
         if denied is not None:
@@ -2057,20 +2161,29 @@ class ConsoleService:
         try:
             if "multipart/form-data" in content_type:
                 form = await request.form()
-                upload = form.get("apk") or form.get("file")
+                upload = form.get("apk") or form.get("apk_file") or form.get("file")
                 if upload is None or not hasattr(upload, "read"):
                     return JSONResponse(
                         status_code=400,
-                        content={"error": "invalid_file", "detail": "apk file required"},
+                        content={
+                            "error": "invalid_file",
+                            "detail": "apk file required (multipart field 'apk' or 'apk_file')",
+                        },
                     )
                 data = await upload.read()
                 filename = getattr(upload, "filename", "upload.apk") or "upload.apk"
+                webhook_url = form.get("webhook_url")
+                device_serial = form.get("device_serial")
+                vision_model = form.get("vision_model")
                 job = await self.deps.job_manager.submit_upload(
                     data,
                     filename,
                     profile=str(form.get("profile") or "api"),
                     skip_dynamic=str(form.get("skip_dynamic") or "").lower() in ("1", "true"),
                     skip_review=str(form.get("skip_review") or "").lower() in ("1", "true"),
+                    webhook_url=str(webhook_url) if webhook_url else None,
+                    device_serial=str(device_serial) if device_serial else None,
+                    vision_model=str(vision_model) if vision_model else None,
                 )
             else:
                 body = await request.json()
@@ -2083,7 +2196,10 @@ class ConsoleService:
                         status_code=400,
                         content={
                             "error": "invalid_body",
-                            "detail": "Provide an APK upload, apk_path, or apk_url",
+                            "detail": (
+                                "Provide an APK upload (multipart field 'apk' or 'apk_file'), "
+                                "apk_path, or apk_url"
+                            ),
                         },
                     )
                 job = await self.deps.job_manager.submit(
@@ -2784,6 +2900,96 @@ def build_console_router(deps: ConsoleDeps) -> APIRouter:
         if job is None:
             return JSONResponse(status_code=404, content={"error": "job_not_found"})
         return job
+
+    @router.get("/jobs/{job_id}/result")
+    async def get_job_result(job_id: str):
+        result = service.job_result(job_id)
+        if result is None:
+            return JSONResponse(status_code=404, content={"error": "job_not_found"})
+        return result
+
+    @router.get("/jobs/{job_id}/events")
+    async def get_job_events(job_id: str):
+        if service.deps.job_manager.get(job_id) is None:
+            return JSONResponse(status_code=404, content={"error": "job_not_found"})
+        return StreamingResponse(
+            job_event_stream(service.deps.job_manager, job_id),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
+    @router.get("/jobs/{job_id}/log")
+    async def get_job_log(job_id: str):
+        log = service.job_log(job_id)
+        if log is None:
+            return JSONResponse(status_code=404, content={"error": "job_not_found"})
+        return Response(content=log, media_type="text/plain")
+
+    @router.get("/jobs/{job_id}/artifact")
+    async def get_job_artifact(job_id: str):
+        data = service.job_artifact(job_id)
+        if data is None:
+            return JSONResponse(status_code=404, content={"error": "artifact_not_found"})
+        return Response(
+            content=data,
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="{job_id}.zip"'},
+        )
+
+    @router.get("/skills")
+    async def list_skills():
+        return service.list_skills()
+
+    @router.get("/skills/{skill_id}")
+    async def get_skill(skill_id: str):
+        spec = service.get_skill(skill_id)
+        if spec is None:
+            return JSONResponse(status_code=404, content={"error": "skill_not_found"})
+        return spec
+
+    @router.get("/skills/{skill_id}/skill.md")
+    async def get_skill_markdown(skill_id: str):
+        markdown = service.skill_markdown(skill_id)
+        if markdown is None:
+            return JSONResponse(status_code=404, content={"error": "skill_not_found"})
+        return Response(content=markdown, media_type="text/markdown")
+
+    @router.get("/skills/{skill_id}/mcp")
+    async def get_skill_mcp(skill_id: str, request: Request):
+        payload = service.skill_mcp(skill_id, request.query_params.get("device_serial"))
+        if payload is None:
+            return JSONResponse(status_code=404, content={"error": "skill_not_found"})
+        return payload
+
+    @router.post("/skills/{skill_id}/verify")
+    async def verify_skill(skill_id: str, request: Request):
+        body = await _json_body(request)
+        static_only = bool(body.get("static_only", True))
+        device_serial = body.get("device_serial")
+        report, error = service.verify_skill(
+            skill_id,
+            static_only=static_only,
+            device_serial=str(device_serial) if device_serial else None,
+        )
+        if error == "skill_not_found":
+            return JSONResponse(status_code=404, content={"error": "skill_not_found"})
+        if error is not None:
+            return JSONResponse(
+                status_code=503,
+                content={"error": "verification_unavailable", "detail": error},
+            )
+        return report
+
+    @router.get("/apps/{app_id}/skill.md")
+    async def get_app_skill_markdown(app_id: str):
+        markdown = service.app_skill_markdown(app_id)
+        if markdown is None:
+            return JSONResponse(status_code=404, content={"error": "skill_not_found"})
+        return Response(content=markdown, media_type="text/markdown")
 
     @router.delete("/jobs/{job_id}")
     async def cancel_job(job_id: str):

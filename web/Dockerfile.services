@@ -1,6 +1,6 @@
 # Shadow APK Gateway — Console mini-services (Bun)
-# Runs device-service (:3012/:3013), damru-service (:3010/:3011) and
-# pipeline-ws (:3003). Needs a reachable Android device/emulator (ADB) and,
+# Runs device-service (:17312/:17313), damru-service (:17310/:17311) and
+# pipeline-ws (:17303). Needs a reachable Android device/emulator (ADB) and,
 # for Damru stealth sessions, a Docker socket + python3 -m damru on the host.
 
 FROM oven/bun:1-debian AS runner
@@ -23,11 +23,11 @@ ENV DEVICE_LOG_DIR=/app/logs
 ENV DEVICE_LOCK_FILE=/app/logs/device-service.lock
 ENV DEVICE_ONLINE_MARKER=/app/logs/device-online.marker
 ENV SCRCPY_SERVER_JAR=/app/storage/tools/scrcpy-server-v4.0
-ENV PIPELINE_NEXT_API=http://web:3000/api/jobs
-ENV PIPELINE_PORT=3003
-ENV DEVICE_SOCKET_PORT=3012
-ENV DEVICE_REST_PORT=3013
-ENV DAMRU_SOCKET_PORT=3010
-ENV DAMRU_REST_PORT=3011
-EXPOSE 3003 3010 3011 3012 3013
+ENV PIPELINE_NEXT_API=http://web:17321/api/jobs
+ENV PIPELINE_PORT=17303
+ENV DEVICE_SOCKET_PORT=17312
+ENV DEVICE_REST_PORT=17313
+ENV DAMRU_SOCKET_PORT=17310
+ENV DAMRU_REST_PORT=17311
+EXPOSE 17303 17310 17311 17312 17313
 CMD ["bun", "run", "scripts/services.ts"]

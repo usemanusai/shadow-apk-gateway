@@ -290,19 +290,34 @@ def to_scenario_dto(row: dict[str, Any]) -> dict[str, Any]:
 
 
 def to_job_dto(job: dict[str, Any], log_lines: list[str] | None = None) -> dict[str, Any]:
-    """Map a PipelineJob dict into the console JobDTO."""
+    """Map a PipelineJob dict into the console JobDTO.
+
+    The DTO carries both the console's legacy fields (id/status/mode) and the
+    full apk2skill pipeline result (profile, skill, verification, warnings) so
+    the Pipeline view and the standalone APK editor consume the same payload.
+    """
     stage = str(job.get("stage") or "queued")
     if stage == "complete":
         status = "done"
+        result_status = "completed"
     elif stage == "failed":
         status = "failed"
+        result_status = "failed"
     elif stage == "queued":
         status = "queued"
+        result_status = "queued"
     else:
         status = "running"
+        result_status = "processing"
 
     profile = str(job.get("profile") or "api")
-    mode = "dynamic" if profile == "uichat" else "full"
+    skip_dynamic = bool(job.get("skip_dynamic", False))
+    if skip_dynamic:
+        mode = "static"
+    elif profile == "uichat":
+        mode = "dynamic"
+    else:
+        mode = "full"
 
     apk_path = str(job.get("apk_path") or "")
     file_name = Path(apk_path).name if apk_path else ""
@@ -337,18 +352,69 @@ def to_job_dto(job: dict[str, Any], log_lines: list[str] | None = None) -> dict[
                 {"ts": now_iso(), "layer": "PIPELINE", "level": "info", "msg": line.strip()}
             )
 
+    skill_path = job.get("skill_path")
+    catalog_path = job.get("catalog_path")
+    openapi_path = job.get("openapi_path")
+    output_kind = None
+    output_name = None
+    if skill_path:
+        output_kind = "skill"
+        output_name = Path(str(skill_path)).parent.name
+    elif catalog_path:
+        output_kind = "catalog"
+        output_name = Path(str(catalog_path)).name
+    verified = (
+        bool(job.get("skill_verified"))
+        if skill_path
+        else bool(openapi_path)
+    )
+    verification = {
+        "skillPath": skill_path,
+        "catalogPath": catalog_path,
+        "openapiPath": openapi_path,
+        "verifiedDynamically": bool(job.get("verified_dynamically", False)),
+    }
+    job_id = str(job.get("job_id") or "")
+    elapsed = job.get("elapsed_seconds")
+    if elapsed is None:
+        elapsed = 0.0
+
     return {
-        "id": str(job.get("job_id") or ""),
+        "id": job_id,
+        "jobId": job_id,
+        "job_id": job_id,
         "appId": job.get("app_id") or None,
         "appName": app_name,
         "fileName": file_name,
         "sizeBytes": size_bytes,
         "mode": mode,
+        "profile": profile,
+        "skipDynamic": skip_dynamic,
         "status": status,
+        "resultStatus": result_status,
         "stage": stage,
         "progress": int(round(float(job.get("progress") or 0) * 100)),
         "layerLogs": layer_logs,
         "actionsFound": int(job.get("actions_discovered") or 0),
         "createdAt": ts_to_iso(job.get("started_at")) or now_iso(),
         "finishedAt": ts_to_iso(job.get("completed_at")),
+        "elapsedSeconds": float(elapsed),
+        "skillId": job.get("skill_id"),
+        "skillPath": skill_path,
+        "skillVerified": bool(job.get("skill_verified", False)),
+        "verified": verified,
+        "verifiedDynamically": bool(job.get("verified_dynamically", False)),
+        "needsHuman": bool(job.get("needs_human", False)),
+        "warnings": list(job.get("warnings") or []),
+        "error": job.get("error"),
+        "outputKind": output_kind,
+        "outputName": output_name,
+        "verification": verification,
+        "uiFramework": job.get("ui_framework"),
+        "launcherActivity": job.get("launcher_activity"),
+        "deviceSerial": job.get("device_serial"),
+        "catalogPath": catalog_path,
+        "openapiPath": openapi_path,
+        "harPath": job.get("har_path"),
+        "replayReportPath": job.get("replay_report_path"),
     }

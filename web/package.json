@@ -3,10 +3,10 @@
   "version": "0.2.1",
   "private": true,
   "scripts": {
-    "dev": "next dev -p 3000",
+    "dev": "next dev -p 17321",
     "services": "node scripts/services.ts",
     "build": "next build && node scripts/postbuild.mjs",
-    "start": "NODE_ENV=production node .next/standalone/server.js",
+    "start": "NODE_ENV=production PORT=17321 node .next/standalone/server.js",
     "typecheck": "tsc --noEmit && tsc -p mini-services/tsconfig.json --noEmit",
     "lint": "eslint .",
     "postinstall": "prisma generate",

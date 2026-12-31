@@ -2,7 +2,7 @@
 
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion";
 import { CodeBlock } from "@/components/shadow/bits";
-import { BookOpen, Bug, GitBranch, Layers, ShieldCheck, Workflow } from "lucide-react";
+import { BookOpen, Bug, GitBranch, Layers, ShieldCheck, Sparkles, Workflow } from "lucide-react";
 
 const QUICKSTART = `# Clone and install
 git clone https://github.com/usemanusai/shadow-apk-gateway.git
@@ -11,12 +11,35 @@ pip install -e ".[dev]"
 
 # Point the gateway to the sample catalog
 export GATEWAY_CATALOGS_DIR=examples/quickstart
-uvicorn apps.gateway.src.main:app --host 0.0.0.0 --port 8080
+uvicorn apps.gateway.src.main:app --host 0.0.0.0 --port 18473
 
 # Verify
-curl http://localhost:8080/health
-curl http://localhost:8080/apps
-curl http://localhost:8080/apps/quickstart-demo/actions`;
+curl http://localhost:18473/health
+curl http://localhost:18473/apps
+curl http://localhost:18473/apps/quickstart-demo/actions`;
+
+const PIPELINE_CURL = `# Submit a real APK to the gateway pipeline (multipart)
+curl -X POST http://localhost:18473/api/jobs \\
+  -F "apk=@./app.apk" \\
+  -F "profile=uichat" \\
+  -F "skip_dynamic=true" \\
+  -F "skip_review=false"
+
+# 202 → { "id": "...", "profile": "uichat", "status": "queued" }
+# GET /api/jobs/{id}/result | /events | /log | /artifact
+# GET /api/skills | /api/skills/{id}/skill.md | /mcp | POST /verify`;
+
+const MCP_SETUP = `{
+  "mcpServers": {
+    "apk2skill": {
+      "command": "apk2skill",
+      "args": ["serve-mcp", "--skills-dir", "./skills"]
+    }
+  }
+}
+
+// Streamable HTTP transport:
+// apk2skill serve-mcp --skills-dir ./skills --transport http --port 17382`;
 
 const STATIC_CLI = `# Static-only analysis (no emulator required)
 python -m apps.extractor.src.cli analyze --apk ./my-app.apk --out ./output
@@ -44,7 +67,8 @@ const MILESTONES: [string, boolean, string][] = [
   ["M7 — Orchestrator", true, "End-to-end pipeline automation"],
   ["M8 — Web Dashboard", true, "Visual action catalog explorer (this console)"],
   ["M9 — Multi-APK Diffing", true, "Similarity matrix + endpoint drift — shipped in this console"],
-  ["M10 — CI/CD Integration", false, "GitHub Actions for automated analysis"],
+  ["M10 — CI/CD Integration", true, "GitHub Actions for automated analysis"],
+  ["M11 — apk2skill Runtime Skills", true, "Pipeline profiles, SKILL.md compiler, verification & MCP setup"],
 ];
 
 export function DocsView() {
@@ -65,7 +89,33 @@ export function DocsView() {
           <LayerCard n="L3.5" title="Stealth Replay Plane" body="Damru device farm: Android-native stealth browser automation (Redroid + Playwright + CDP). Stealth replays hit catalog endpoints with real device fingerprints, producing live traces, HAR entries and benchmark proofs." />
           <LayerCard n="L4" title="Merger + Scorer" body="URL normalization (UUID/int/base64 → template vars), deterministic clustering, 8-signal confidence scoring, risk-tag inference." highlight />
           <LayerCard n="L5" title="Gateway" body="REST executor with param validation, auth injection, OpenAPI 3.1 generation, rate limiting, PII-masked audit logging." />
+          <LayerCard n="L6" title="UI Skill" body="UI hierarchy analysis → SkillSpec → SKILL.md + skill.json, static/dynamic verification, and the apk2skill MCP server." highlight />
         </div>
+      </section>
+
+      {/* Pipeline profiles & runtime skills */}
+      <section className="rounded-xl border bg-card/60 p-5">
+        <h2 className="mb-4 flex items-center gap-2 text-sm font-semibold"><Sparkles className="h-4 w-4 text-emerald-400" /> Pipeline profiles & Runtime Skills</h2>
+        <div className="grid gap-2 md:grid-cols-3">
+          <LayerCard n="api" title="API Catalog" body="Static + dynamic API extraction → OpenAPI 3.1, review queue and REST executor." highlight />
+          <LayerCard n="uichat" title="AI-Chat SKILL.md" body="UI hierarchy analysis → SkillSpec → SKILL.md + skill.json + MCP setup for AI-chat apps." highlight />
+          <LayerCard n="both" title="Both" body="Runs the API catalog and runtime-skill pipelines in one job and emits both artifacts." />
+        </div>
+        <div className="mt-4 grid gap-4 lg:grid-cols-2">
+          <div>
+            <h3 className="mb-2 font-mono text-[10px] uppercase tracking-widest text-muted-foreground">Submit a job (multipart)</h3>
+            <CodeBlock code={PIPELINE_CURL} maxHeight="16rem" label="bash" />
+          </div>
+          <div>
+            <h3 className="mb-2 font-mono text-[10px] uppercase tracking-widest text-muted-foreground">MCP setup</h3>
+            <CodeBlock code={MCP_SETUP} maxHeight="16rem" label="json" />
+          </div>
+        </div>
+        <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
+          The Pipeline view uploads the real APK to <code className="font-mono text-emerald-300">POST /api/jobs</code> and exposes every artifact:
+          SKILL.md, skill.json, artifact ZIP, job.log, result JSON, static verification and the MCP setup dialog. The Runtime Skills view lists every
+          compiled skill from <code className="font-mono text-emerald-300">GET /api/skills</code> with the same actions. No mock data is used.
+        </p>
       </section>
 
       {/* Quickstart + static CLI */}
@@ -264,6 +314,43 @@ export function DocsView() {
             API emissions post a notification. Manual and agent actions share one event feed (colour-coded <span className="text-violet-300">agent</span> /{" "}
             <span className="text-emerald-300">user</span>), and the status bar shows an AGENT pill while a run is operating. The Autonomy Cockpit on the
             phone view quick-launches any template, and the run console's WATCH ON PHONE button jumps straight here.
+          </Faq>
+          <Faq q="What are the pipeline profiles?">
+            The Pipeline view submits a real APK to <code className="font-mono text-emerald-300">POST /api/jobs</code> (multipart field{" "}
+            <code className="font-mono text-emerald-300">apk</code>) with one of three profiles: <b className="text-zinc-200">api</b> runs the classic
+            static + dynamic API extraction → OpenAPI 3.1 catalog; <b className="text-zinc-200">uichat</b> runs UI hierarchy analysis → SkillSpec →
+            SKILL.md + skill.json for AI-chat apps; <b className="text-zinc-200">both</b> runs both pipelines in one job. Optional fields are{" "}
+            <code className="font-mono text-emerald-300">skip_dynamic</code>, <code className="font-mono text-emerald-300">skip_review</code>,{" "}
+            <code className="font-mono text-emerald-300">device_serial</code>, <code className="font-mono text-emerald-300">vision_model</code> and{" "}
+            <code className="font-mono text-emerald-300">webhook_url</code>. Static-only runs set <code className="font-mono text-emerald-300">skip_dynamic=true</code>{" "}
+            and never touch an emulator.
+          </Faq>
+          <Faq q="Where do compiled runtime skills live and how do I use them?">
+            Every <b className="text-zinc-200">uichat</b> or <b className="text-zinc-200">both</b> job writes a skill under the gateway skills directory
+            (<code className="font-mono text-emerald-300">GATEWAY_SKILLS_DIR</code>, default <code className="font-mono text-emerald-300">./skills</code>) as{" "}
+            <code className="font-mono text-emerald-300">skills/&lt;skill_id&gt;/SKILL.md</code> plus <code className="font-mono text-emerald-300">skill.json</code>.
+            The Runtime Skills view lists them from <code className="font-mono text-emerald-300">GET /api/skills</code>; each card links to SKILL.md and
+            skill.json, runs static verification (<code className="font-mono text-emerald-300">POST /api/skills/&#123;id&#125;/verify</code>), opens the MCP setup
+            dialog, and jumps to the matching app catalog. Completed job cards expose the same actions plus the artifact ZIP, job.log and result JSON.
+          </Faq>
+          <Faq q="How do I configure the apk2skill MCP server?">
+            Open <b className="text-zinc-200">MCP setup</b> on any compiled skill (Pipeline job card or Runtime Skills card). The dialog fetches the real
+            config and guide from <code className="font-mono text-emerald-300">GET /api/skills/&#123;id&#125;/mcp</code>. Add the JSON block to your AI IDE's MCP
+            settings: <code className="font-mono text-emerald-300">command: "apk2skill"</code>,{" "}
+            <code className="font-mono text-emerald-300">args: ["serve-mcp", "--skills-dir", "&lt;skills_dir&gt;"]</code>. The server exposes 8 tools
+            (list_available_apps, get_app_state, new_chat, send_prompt, stop_generation, get_latest_response, select_model, attach_file). For streamable
+            HTTP use <code className="font-mono text-emerald-300">--transport http --port 17382</code>. Install the runtime extras with{" "}
+            <code className="font-mono text-emerald-300">pip install -e ".[uichat]"</code> and attach a device/emulator via ADB.
+          </Faq>
+          <Faq q="Which ports does the stack use?">
+            All defaults are custom, non-standard ports: gateway <code className="font-mono text-emerald-300">18473</code>, Next.js console{" "}
+            <code className="font-mono text-emerald-300">17321</code>, pipeline WebSocket <code className="font-mono text-emerald-300">17303</code>, Damru
+            socket/REST <code className="font-mono text-emerald-300">17310</code>/<code className="font-mono text-emerald-300">17311</code>, device
+            socket/REST <code className="font-mono text-emerald-300">17312</code>/<code className="font-mono text-emerald-300">17313</code>, Caddy{" "}
+            <code className="font-mono text-emerald-300">17381</code>, MCP HTTP <code className="font-mono text-emerald-300">17382</code>, runtime API{" "}
+            <code className="font-mono text-emerald-300">18474</code>, and emulator host mappings{" "}
+            <code className="font-mono text-emerald-300">17354</code>/<code className="font-mono text-emerald-300">17355</code>. Override any of them with the
+            environment variables in <code className="font-mono text-emerald-300">web/.env.example</code>.
           </Faq>
           <Faq q="Is this tool meant for hacking apps?">
             No. It is built for security auditors testing apps they are authorized to assess, developers reverse-engineering their own apps, QA teams

@@ -77,13 +77,13 @@ export function DamruView({ onOpenAction, pendingActionId, onPendingConsumed }: 
   const [launchActionId, setLaunchActionId] = useState<string | null>(pendingActionId ?? null);
   const consoleRef = useRef<HTMLDivElement>(null);
 
-  // socket.io live stream (Caddy: io("/?XTransformPort=3010"), path "/")
+  // socket.io live stream (Caddy: io("/?XTransformPort=17310"), path "/")
   // history + persistence sync: when a session finishes we re-read the REST
   // endpoint so the finished session lands in SQLite (trace + evidence +
   // confidence loop), plus a slow keepalive while the lab is open.
   const refreshRef = useRef<() => void>(() => {});
   useEffect(() => {
-    const socket = io(process.env.NEXT_PUBLIC_DAMRU_SOCKET_URL ?? "/?XTransformPort=3010", { path: "/", transports: ["websocket", "polling"], reconnectionDelay: 2000 });
+    const socket = io(process.env.NEXT_PUBLIC_DAMRU_SOCKET_URL ?? "/?XTransformPort=17310", { path: "/", transports: ["websocket", "polling"], reconnectionDelay: 2000 });
     socket.on("connect", () => setSocketLive(true));
     socket.on("disconnect", () => setSocketLive(false));
     socket.on("damru:snapshot", (s: Partial<DamruSnapshotDTO> & { sessions?: DamruSessionDTO[] }) => setSnap(normalizeSnapshot(s)));

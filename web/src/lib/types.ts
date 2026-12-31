@@ -101,18 +101,81 @@ export interface JobLog {
 
 export interface JobDTO {
   id: string;
+  jobId?: string;
+  job_id?: string;
   appId: string | null;
   appName: string;
   fileName: string;
   sizeBytes: number;
   mode: "static" | "dynamic" | "full";
+  profile?: "api" | "uichat" | "both";
+  skipDynamic?: boolean;
   status: "queued" | "running" | "done" | "failed";
+  resultStatus?: "queued" | "processing" | "completed" | "failed";
   stage: string;
   progress: number;
   layerLogs: JobLog[];
   actionsFound: number;
   createdAt: string;
   finishedAt: string | null;
+  elapsedSeconds?: number;
+  skillId?: string | null;
+  skillPath?: string | null;
+  skillVerified?: boolean;
+  verified?: boolean;
+  verifiedDynamically?: boolean;
+  needsHuman?: boolean;
+  warnings?: string[];
+  error?: string | null;
+  outputKind?: "skill" | "catalog" | null;
+  outputName?: string | null;
+  verification?: {
+    skillPath?: string | null;
+    catalogPath?: string | null;
+    openapiPath?: string | null;
+    verifiedDynamically?: boolean;
+  };
+  uiFramework?: string | null;
+  launcherActivity?: string | null;
+  deviceSerial?: string | null;
+  catalogPath?: string | null;
+  openapiPath?: string | null;
+  harPath?: string | null;
+  replayReportPath?: string | null;
+}
+
+export interface SkillDTO {
+  skillId: string;
+  displayName: string;
+  packageName: string;
+  launcherActivity?: string | null;
+  appVersion?: string | null;
+  uiFramework: string;
+  verifiedDynamically: boolean;
+  generatedAt?: string;
+  capabilities: string[];
+  path: string;
+}
+
+export interface SkillMcpDTO {
+  skillId: string;
+  displayName: string;
+  packageName: string;
+  skillsDir: string;
+  config: {
+    mcpServers: Record<string, { command: string; args: string[]; env?: Record<string, string> }>;
+    skillId: string;
+  };
+  instructions: string;
+  tools: Array<{ name: string; description: string; inputs: string[] }>;
+}
+
+export interface SkillVerificationDTO {
+  ok: boolean;
+  issues: string[];
+  rolesResolved: Record<string, string>;
+  rolesMissing: string[];
+  verifiedDynamically: boolean;
 }
 
 export interface AuditDTO {

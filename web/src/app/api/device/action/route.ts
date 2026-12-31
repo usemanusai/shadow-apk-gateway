@@ -244,7 +244,7 @@ export async function PUT(req: Request) {
     if (file.size > 250 * 1024 * 1024) return NextResponse.json({ error: "APK exceeds 250MB" }, { status: 413 });
 
     const bytes = Buffer.from(await file.arrayBuffer());
-    const res = await fetch(`http://127.0.0.1:3013/install-upload?filename=${encodeURIComponent(file.name)}`, {
+    const res = await fetch(`http://127.0.0.1:17313/install-upload?filename=${encodeURIComponent(file.name)}`, {
       method: "POST",
       headers: { "content-type": "application/octet-stream" },
       body: new Uint8Array(bytes),

@@ -5,7 +5,7 @@
 // captures and uiautomator element probes. Nothing in this module simulates —
 // if the device is offline the calls FAIL and callers surface the real error.
 
-const BASE = (process.env.DEVICE_SERVICE_URL ?? "http://127.0.0.1:3013").replace(/\/+$/, "");
+const BASE = (process.env.DEVICE_SERVICE_URL ?? "http://127.0.0.1:17313").replace(/\/+$/, "");
 const TIMEOUT_MS = 35_000;
 
 export interface BridgeHealth {

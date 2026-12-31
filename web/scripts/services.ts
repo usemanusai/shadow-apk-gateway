@@ -1,8 +1,8 @@
 // ─── Mini-services launcher ─────────────────────────────────────────────────
 // Starts the three real Bun services that back the console:
-//   · device-service  (:3012 socket.io, :3013 REST) — real Android device
-//   · damru-service   (:3010 socket.io, :3011 REST) — live Damru stealth farm
-//   · pipeline-ws     (:3003 socket.io)             — job progress push
+//   · device-service  (:17312 socket.io, :17313 REST) — real Android device
+//   · damru-service   (:17310 socket.io, :17311 REST) — live Damru stealth farm
+//   · pipeline-ws     (:17303 socket.io)               — job progress push
 // Run with `pnpm services` from web/. Ctrl-C stops all children.
 
 import { spawn, type ChildProcess } from "node:child_process";

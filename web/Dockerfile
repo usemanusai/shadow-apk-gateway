@@ -1,6 +1,6 @@
 # Shadow APK Gateway — Console (Next.js 16 standalone)
 # Build: docker build -f web/Dockerfile -t shadow-console ./web
-# Run:   docker run -p 3000:3000 -e GATEWAY_URL=http://gateway:8080 shadow-console
+# Run:   docker run -p 17321:17321 -e GATEWAY_URL=http://gateway:18473 shadow-console
 
 FROM node:24-bookworm-slim AS base
 ENV PNPM_HOME=/pnpm
@@ -26,7 +26,7 @@ RUN pnpm build
 FROM node:24-bookworm-slim AS runner
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
-ENV PORT=3000
+ENV PORT=17321
 ENV HOSTNAME=0.0.0.0
 RUN groupadd -r console && useradd -r -g console -m console
 WORKDIR /app
@@ -36,5 +36,5 @@ COPY --from=builder /app/public ./public
 COPY --from=builder /app/prisma ./prisma
 RUN mkdir -p /app/data && chown -R console:console /app
 USER console
-EXPOSE 3000
+EXPOSE 17321
 CMD ["node", "server.js"]

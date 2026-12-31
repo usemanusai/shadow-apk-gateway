@@ -108,6 +108,7 @@ class JobManager:
             apk_path=str(resolved_path),
             webhook_url=webhook_url,
             profile=profile,
+            skip_dynamic=skip_dynamic,
             device_serial=device_serial,
         )
         job.output_dir = str(self.orchestrator.output_base_dir / job.job_id)

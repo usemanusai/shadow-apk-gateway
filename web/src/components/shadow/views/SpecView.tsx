@@ -273,7 +273,7 @@ export function SpecView() {
           <div className="rounded-lg border bg-card/60 p-4 text-[11px] leading-relaxed text-muted-foreground">
             <div className="mb-2 font-mono text-[10px] uppercase tracking-widest text-zinc-400">cURL quickstart</div>
             <code className="block rounded bg-black/40 p-2 font-mono text-[10px] text-emerald-300">
-              curl localhost:8080/apps/{appId}/spec.yaml
+              curl localhost:18473/apps/{appId}/spec.yaml
             </code>
             Specs feed openapi-generator, Postman & Swagger UI. x-confidence / x-risk-tags extensions are preserved per operation.
           </div>

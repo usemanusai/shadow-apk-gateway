@@ -20,7 +20,7 @@ from packages.core_schema.models.action_object import ActionObject, AuthType
 class OpenAPIGenConfig:
     """Configuration for OpenAPI generation."""
 
-    gateway_base_url: str = "http://localhost:8080"
+    gateway_base_url: str = "http://localhost:18473"
     min_confidence: float = 0.6
     include_unapproved: bool = False
     title_prefix: str = "Gateway API"

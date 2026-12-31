@@ -5,7 +5,7 @@
 // GATEWAY_API_KEY is configured.
 
 export function gatewayUrl(path: string): string {
-  const base = (process.env.GATEWAY_URL ?? "http://127.0.0.1:8080").replace(/\/+$/, "");
+  const base = (process.env.GATEWAY_URL ?? "http://127.0.0.1:18473").replace(/\/+$/, "");
   const suffix = path.startsWith("/") ? path : `/${path}`;
   return `${base}${suffix}`;
 }

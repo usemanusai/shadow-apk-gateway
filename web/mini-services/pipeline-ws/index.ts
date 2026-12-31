@@ -10,8 +10,8 @@
 import { createServer } from "http";
 import { Server } from "socket.io";
 
-const NEXT_API = process.env.PIPELINE_NEXT_API ?? "http://127.0.0.1:3000/api/jobs";
-const PORT = Number(process.env.PIPELINE_PORT ?? 3003);
+const NEXT_API = process.env.PIPELINE_NEXT_API ?? "http://127.0.0.1:17321/api/jobs";
+const PORT = Number(process.env.PIPELINE_PORT ?? 17303);
 const POLL_MS = 600;
 
 type LogLine = { ts: string; layer: string; level: string; msg: string };
@@ -20,6 +20,13 @@ type Job = {
   fileName: string;
   appName: string | null;
   mode: string;
+  profile?: string;
+  skillId?: string | null;
+  verified?: boolean;
+  needsHuman?: boolean;
+  warnings?: string[];
+  outputKind?: string | null;
+  outputName?: string | null;
   status: string;
   stage: string;
   progress: number;
@@ -32,7 +39,7 @@ type Job = {
 
 const httpServer = createServer();
 const io = new Server(httpServer, {
-  // DO NOT change the path — Caddy forwards "/" with ?XTransformPort=3003 here
+  // DO NOT change the path — Caddy forwards "/" with ?XTransformPort=17303 here
   path: "/",
   cors: { origin: "*", methods: ["GET", "POST"] },
   pingTimeout: 60_000,
@@ -55,7 +62,7 @@ async function fetchJobs(): Promise<Job[]> {
 
 function diffAndEmit(jobs: Job[]) {
   const snapshot = JSON.stringify(
-    jobs.map((j) => [j.id, j.status, j.progress, j.stage, j.actionsFound, (j.layerLogs ?? []).length].join(":")),
+    jobs.map((j) => [j.id, j.status, j.progress, j.stage, j.actionsFound, (j.layerLogs ?? []).length, j.skillId ?? "", j.verified ? 1 : 0].join(":")),
   );
 
   if (snapshot !== lastSnapshot) {
@@ -86,9 +93,22 @@ function diffAndEmit(jobs: Job[]) {
         }
       }
 
-      // finalized
-      if (memo.status === "running" && j.status === "done") {
-        io.emit("pipeline:finished", { id: j.id, appId: j.appId, actionsFound: j.actionsFound, appName: j.appName });
+      // finalized (completed or failed)
+      if ((memo.status === "running" || memo.status === "queued") && (j.status === "done" || j.status === "failed")) {
+        io.emit("pipeline:finished", {
+          id: j.id,
+          appId: j.appId,
+          actionsFound: j.actionsFound,
+          appName: j.appName,
+          skillId: j.skillId ?? null,
+          profile: j.profile ?? null,
+          verified: Boolean(j.verified),
+          needsHuman: Boolean(j.needsHuman),
+          warnings: j.warnings ?? [],
+          outputKind: j.outputKind ?? null,
+          outputName: j.outputName ?? null,
+          failed: j.status === "failed",
+        });
       }
 
       jobProgressMemo.set(j.id, { progress: j.progress, status: j.status, logCount: logs.length, stage: j.stage });

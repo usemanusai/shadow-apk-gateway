@@ -372,3 +372,78 @@ class WEBDOCKER,SERVICES,COMPOSE,README deploy;
 - **Live AI Model Discovery Proof:** OpenProxy `/models` was queried live on 2026-12-31 and returned the current catalog (including `auto`, `fast`, `smart`, `best`, `code`, `squad-fast`, `squad-smart`, `miniapps-*`, `reap-*`, `rea-hybrid`, `harvest`); the gateway resolves every model request against that live catalog and falls back only to OpenProxy's dynamic `auto` router, never to a static or oldest model id.
 - **Verification:** `pytest tests/ -q` → 482 passed; `ruff check .` → All checks passed; `pnpm typecheck` → clean (Next app + Bun mini-services); `pnpm lint` → 0 errors; `pnpm build` → Next.js 16.5.3 standalone build succeeded; live smoke tests verified key creation, `/v1/models`, non-streaming and streaming chat completions, usage metering, and all console API groups through the Next.js runtime proxy.
 - **Open items:** `apk-skill-project` changes remain uncommitted pending approval; the web console work is ready to commit and open as a PR on `shadow-apk-gateway`.
+
+
+---
+
+### Section 6: Web Console Pipeline Parity, Runtime Skills, MCP Setup, and Custom Ports (Completed: 2026-12-31 12:00)
+
+- [x] 6.1 Gateway pipeline parity: extended `PipelineJob`/`JobManager` with `skip_dynamic`, added `to_job_dto` skill/profile/verification fields, shared `job_event_stream` SSE helper, and console routes `GET /api/jobs/{id}/result`, `/events`, `/log`, `/artifact`, `GET /api/skills`, `/api/skills/{id}`, `/skill.md`, `/mcp`, `POST /api/skills/{id}/verify`, `GET /api/apps/{id}/skill.md`; `POST /api/jobs` accepts multipart `apk`/`apk_file`/`file` plus `profile`, `skip_dynamic`, `skip_review`, `device_serial`, `vision_model`, `webhook_url`.
+- [x] 6.2 Web console pipeline: rewrote `PipelineView.tsx` to upload the real APK via `submitPipelineJob`, expose profile (`api`/`uichat`/`both`) and skip/device/vision/webhook controls, render skill/verification/warning/needsHuman fields, and link SKILL.md, skill.json, artifact ZIP, job.log, result JSON, verify and MCP setup; added SSE per-job stream and compiled-skills panel.
+- [x] 6.3 Runtime Skills view: added `SkillsView.tsx` and shared `SkillMcpDialog.tsx`, wired into `page.tsx` nav/shortcuts and `CommandPalette.tsx`; updated `PipelineToaster.tsx` and `pipeline-ws` to carry `skillId`, `profile`, `verified`, `needsHuman`, `warnings`, and failed-job events.
+- [x] 6.4 Custom ports: replaced every default port across Python, Next.js, Bun mini-services, Caddy, Dockerfiles, compose, env examples, README, docs and examples with gateway 18473, console 17321, pipeline-ws 17303, Damru 17310/17311, device 17312/17313, Caddy 17381, MCP HTTP 17382, runtime API 18474, emulator host mappings 17354/17355.
+- [x] 6.5 Docs and verification: updated README (14 views, Pipeline & Runtime Skills, console API table, ports table), DocsView (L6 UI Skill, profiles section, MCP setup, FAQ, M11), and `docs/plans/apk2skill-integration-plan.md`; `pytest tests/test_console_api.py` 12 passed, `ruff check` clean, `pnpm typecheck`/`pnpm lint`/`pnpm build` clean.
+
+#### Architectural Integration Diagram — Section 6
+
+```mermaid
+flowchart TB
+classDef existing fill:#1e293b,stroke:#64748b,color:#f8fafc,stroke-width:1px;
+classDef added fill:#065f46,stroke:#10b981,color:#ecfdf5,stroke-width:2px;
+classDef verified fill:#7c2d12,stroke:#f97316,color:#fff7ed,stroke-width:2px;
+subgraph Existing_Gateway ["Existing Gateway Modules Reused"]
+  ORCH["orchestrator.py PipelineJob and stages"];
+  JOBS["jobs.py JobManager"];
+  MAIN["main.py FastAPI app"];
+  SKILLREG["SkillRegistry and skill_compiler.py"];
+  RUNTIME["apps/runtime MCP server and API"];
+end
+subgraph Added_Console_Pipeline ["Added Console Pipeline and Skills API"]
+  DTO["console/dto.py job and skill DTO fields"];
+  SKILLS["console/skills.py MCP payload and verification DTO"];
+  STREAM["console/job_stream.py shared SSE stream"];
+  ROUTER["console/router.py jobs and skills routes"];
+end
+subgraph Added_Web_UI ["Added Web Console Pipeline and Runtime Skills UI"]
+  PIPE["PipelineView.tsx real upload and artifacts"];
+  SKILLVIEW["SkillsView.tsx compiled skills list"];
+  MCPDIALOG["SkillMcpDialog.tsx MCP setup"];
+  PCLIENT["lib/pipeline/client.ts multipart and SSE"];
+  SCLIENT["lib/skills/client.ts skills and verify"];
+  TOASTER["PipelineToaster.tsx and pipeline-ws skill events"];
+end
+subgraph Ports_Docs ["Custom Ports and Documentation"]
+  PORTS["Custom ports across Python web compose Caddy"];
+  README["README and DocsView and tasks ledger"];
+end
+ORCH -->|"skip_dynamic and profile"| JOBS;
+JOBS -->|"job dict"| DTO;
+SKILLREG -->|"SkillSpec"| SKILLS;
+SKILLS -->|"MCP config and verification"| ROUTER;
+DTO -->|"job DTO"| ROUTER;
+STREAM -->|"SSE frames"| ROUTER;
+MAIN -->|"mounts"| ROUTER;
+PIPE -->|"multipart upload"| PCLIENT;
+PCLIENT -->|"POST /api/jobs"| ROUTER;
+PIPE -->|"SSE and result and artifact"| ROUTER;
+SKILLVIEW -->|"GET /api/skills"| SCLIENT;
+SCLIENT -->|"skills and verify"| ROUTER;
+MCPDIALOG -->|"GET /api/skills id mcp"| SCLIENT;
+TOASTER -->|"skillId and profile events"| PIPE;
+ROUTER -->|"reuses"| JOBS;
+ROUTER -->|"reuses"| SKILLREG;
+ROUTER -->|"reuses"| RUNTIME;
+PORTS -->|"configures"| MAIN;
+PORTS -->|"configures"| PIPE;
+README -->|"documents"| PIPE;
+README -->|"documents"| SKILLVIEW;
+class ORCH,JOBS,MAIN,SKILLREG,RUNTIME existing;
+class DTO,SKILLS,STREAM,ROUTER,PIPE,SKILLVIEW,MCPDIALOG,PCLIENT,SCLIENT,TOASTER added;
+class PORTS,README verified;
+```
+
+#### Section 6 Review Summary
+
+- **Existing Code Reused (95% Rule):** the console pipeline extends the existing `PipelineJob`, `JobManager`, `SkillRegistry`, `skill_compiler`, and `apps/runtime` MCP server; the web console reuses the existing Pipeline view, socket.io stream, toaster, and command palette rather than adding parallel services.
+- **Verification:** `pytest tests/test_console_api.py -q` → 12 passed; `ruff check` on changed Python files → clean; `pnpm typecheck` → clean; `pnpm lint` → 0 errors; `pnpm build` → Next.js 16.5.3 standalone build succeeded.
+- **Open items:** live end-to-end APK smoke test on custom ports pending; `apk-skill-project` changes remain uncommitted pending approval.

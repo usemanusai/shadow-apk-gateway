@@ -6,7 +6,6 @@ session management, job submission, audit inspection, and catalog diffing.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import os
@@ -22,11 +21,12 @@ from pydantic import BaseModel
 from apps.analyzer.src.ui_device import DeviceError, create_device
 from apps.gateway.src.audit import AuditLogger
 from apps.gateway.src.auth import AuthMiddleware
+from apps.gateway.src.console.job_stream import job_event_stream
 from apps.gateway.src.console.router import ConsoleAuthError, ConsoleDeps, build_console_router
 from apps.gateway.src.console.store import ConsoleStore
 from apps.gateway.src.executor import ExecutionRequest, Executor
 from apps.gateway.src.jobs import MAX_APK_DOWNLOAD_BYTES, JobError, JobManager
-from apps.gateway.src.orchestrator import Orchestrator, PipelineStage
+from apps.gateway.src.orchestrator import Orchestrator
 from apps.gateway.src.rate_limit import RateLimiter
 from apps.gateway.src.session import SessionManager, SessionStartRequest
 from apps.gateway.src.skill_compiler import verify_skill
@@ -221,6 +221,7 @@ app.include_router(
             executor=_executor,
             store=_console_store,
             data_dir=_console_data_dir,
+            skill_registry=_skill_registry,
         )
     )
 )
@@ -586,57 +587,8 @@ async def get_job_events(job_id: str):
     job = _job_manager.get(job_id)
     if job is None:
         raise HTTPException(404, f"Job {job_id} not found")
-
-    async def event_stream():
-        queue = _job_manager.subscribe_events(job_id)
-        try:
-            if job.stage in (PipelineStage.COMPLETE, PipelineStage.FAILED):
-                payload = {
-                    "event": "complete" if job.stage == PipelineStage.COMPLETE else "failed",
-                    "job_id": job.job_id,
-                    "stage": job.stage.value,
-                    "progress": job.progress,
-                    "error": job.error,
-                    "skill_id": job.skill_id,
-                    "skill_path": job.skill_path,
-                }
-                yield f"data: {json.dumps(payload)}\n\n"
-                yield "event: done\ndata: {}\n\n"
-                return
-            while True:
-                try:
-                    payload = await asyncio.wait_for(queue.get(), timeout=15.0)
-                except TimeoutError:
-                    current = _job_manager.get(job_id)
-                    if current is not None and current.stage in (
-                        PipelineStage.COMPLETE,
-                        PipelineStage.FAILED,
-                    ):
-                        payload = {
-                            "event": "complete"
-                            if current.stage == PipelineStage.COMPLETE
-                            else "failed",
-                            "job_id": current.job_id,
-                            "stage": current.stage.value,
-                            "progress": current.progress,
-                            "error": current.error,
-                            "skill_id": current.skill_id,
-                            "skill_path": current.skill_path,
-                        }
-                        yield f"data: {json.dumps(payload)}\n\n"
-                        yield "event: done\ndata: {}\n\n"
-                        return
-                    yield ": keep-alive\n\n"
-                    continue
-                yield f"data: {json.dumps(payload)}\n\n"
-                if payload.get("event") in ("complete", "failed"):
-                    yield "event: done\ndata: {}\n\n"
-                    return
-        finally:
-            _job_manager.unsubscribe_events(job_id, queue)
-
     return StreamingResponse(
-        event_stream(),
+        job_event_stream(_job_manager, job_id),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
@@ -753,4 +705,4 @@ def _get_catalog(app_id: str) -> ActionCatalog:
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host="0.0.0.0", port=8080)
+    uvicorn.run(app, host="0.0.0.0", port=18473)

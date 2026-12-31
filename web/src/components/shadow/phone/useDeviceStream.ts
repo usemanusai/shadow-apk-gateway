@@ -2,7 +2,7 @@
 // Two channels:
 //   · SSE /api/device/stream  — honest event feed + device state (snapshot,
 //     per-action events, periodic device syncs).
-//   · socket.io /?XTransformPort=3012 — the REAL screen: scrcpy-server H.264
+//   · socket.io /?XTransformPort=17312 — the REAL screen: scrcpy-server H.264
 //     (MediaCodec in-guest, ~10+fps real-time) decoded with the browser's
 //     native WebCodecs VideoDecoder and painted to a canvas (H264CanvasPlayer),
 //     with an MJPEG frame baseline beneath it. The live stream starts
@@ -197,7 +197,7 @@ export function useDeviceStream() {
 
   // ── Socket.io: the real screen (H.264 live + MJPEG baseline) ───────────────
   useEffect(() => {
-    const socket = io("/?XTransformPort=3012", { path: "/", transports: ["websocket", "polling"], reconnectionDelay: 2_000 });
+    const socket = io("/?XTransformPort=17312", { path: "/", transports: ["websocket", "polling"], reconnectionDelay: 2_000 });
     socketRef.current = socket;
 
     socket.on("connect", () => setConnected(true));

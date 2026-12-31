@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -13,8 +15,10 @@ from apps.gateway.src.audit import AuditLogger
 from apps.gateway.src.console.router import ConsoleDeps, build_console_router
 from apps.gateway.src.console.store import ConsoleStore
 from apps.gateway.src.executor import ExecutionResult, Executor
+from apps.gateway.src.jobs import JobError
 from apps.gateway.src.rate_limit import RateLimiter
 from apps.gateway.src.session import SessionManager
+from apps.runtime.src.skill_registry import SkillRegistry
 from packages.core_schema.models.action_catalog import ActionCatalog
 from packages.core_schema.models.action_object import (
     ActionObject,
@@ -24,18 +28,142 @@ from packages.core_schema.models.action_object import (
 )
 
 
+class _StubJob:
+    """Minimal PipelineJob-compatible object for console job tests."""
+
+    def __init__(self, job_id: str, **overrides: Any) -> None:
+        self.job_id = job_id
+        self.apk_path = overrides.get("apk_path", "demo.apk")
+        self.package_name = overrides.get("package_name", "com.openai.chatgpt")
+        self.app_id = overrides.get("app_id", "")
+        self.stage = overrides.get("stage", "complete")
+        self.progress = overrides.get("progress", 1.0)
+        self.started_at = overrides.get("started_at", 1_700_000_000.0)
+        self.completed_at = overrides.get("completed_at", 1_700_000_010.0)
+        self.error = overrides.get("error")
+        self.output_dir = overrides.get("output_dir", "")
+        self.catalog_path = overrides.get("catalog_path")
+        self.openapi_path = overrides.get("openapi_path")
+        self.har_path = overrides.get("har_path")
+        self.replay_report_path = overrides.get("replay_report_path")
+        self.webhook_url = overrides.get("webhook_url")
+        self.actions_discovered = overrides.get("actions_discovered", 0)
+        self.profile = overrides.get("profile", "api")
+        self.skip_dynamic = overrides.get("skip_dynamic", False)
+        self.skill_id = overrides.get("skill_id")
+        self.skill_path = overrides.get("skill_path")
+        self.ui_framework = overrides.get("ui_framework")
+        self.launcher_activity = overrides.get("launcher_activity")
+        self.device_serial = overrides.get("device_serial")
+        self.needs_human = overrides.get("needs_human", False)
+        self.verified_dynamically = overrides.get("verified_dynamically", False)
+        self.skill_verified = overrides.get("skill_verified", False)
+        self.warnings = list(overrides.get("warnings", []))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "job_id": self.job_id,
+            "apk_path": self.apk_path,
+            "package_name": self.package_name,
+            "app_id": self.app_id,
+            "stage": self.stage,
+            "progress": self.progress,
+            "elapsed_seconds": 10.0,
+            "error": self.error,
+            "catalog_path": self.catalog_path,
+            "openapi_path": self.openapi_path,
+            "har_path": self.har_path,
+            "replay_report_path": self.replay_report_path,
+            "actions_discovered": self.actions_discovered,
+            "profile": self.profile,
+            "skip_dynamic": self.skip_dynamic,
+            "skill_id": self.skill_id,
+            "skill_path": self.skill_path,
+            "ui_framework": self.ui_framework,
+            "launcher_activity": self.launcher_activity,
+            "device_serial": self.device_serial,
+            "needs_human": self.needs_human,
+            "verified_dynamically": self.verified_dynamically,
+            "skill_verified": self.skill_verified,
+            "warnings": list(self.warnings),
+        }
+
+
 class _StubJobManager:
     def __init__(self) -> None:
         self.jobs: dict[str, Any] = {}
+        self.logs: dict[str, str] = {}
+        self._events: dict[str, list[asyncio.Queue]] = {}
 
     def list_jobs(self) -> list[dict[str, Any]]:
-        return list(self.jobs.values())
+        return [job.to_dict() for job in self.jobs.values()]
 
     def get(self, job_id: str) -> Any:
         return self.jobs.get(job_id)
 
     def get_log(self, job_id: str) -> str:
-        return ""
+        return self.logs.get(job_id, "")
+
+    def result(self, job_id: str) -> dict[str, Any]:
+        job = self.jobs.get(job_id)
+        if job is None:
+            raise JobError(f"Job {job_id} not found")
+        status = {"complete": "completed", "failed": "failed", "queued": "queued"}.get(
+            job.stage, "processing"
+        )
+        return {
+            **job.to_dict(),
+            "id": job.job_id,
+            "status": status,
+            "progress": int(round(job.progress * 100)),
+            "verified": bool(job.skill_verified) if job.skill_path else bool(job.openapi_path),
+            "error_message": job.error,
+            "verification": {
+                "skillPath": job.skill_path,
+                "catalogPath": job.catalog_path,
+                "openapiPath": job.openapi_path,
+                "verifiedDynamically": job.verified_dynamically,
+            },
+        }
+
+    def artifact_zip(self, job_id: str) -> bytes:
+        if job_id not in self.jobs:
+            raise JobError(f"Job {job_id} not found")
+        return b"PK\x03\x04demo"
+
+    def subscribe_events(self, job_id: str) -> asyncio.Queue:
+        queue: asyncio.Queue = asyncio.Queue()
+        self._events.setdefault(job_id, []).append(queue)
+        return queue
+
+    def unsubscribe_events(self, job_id: str, queue: asyncio.Queue) -> None:
+        queues = self._events.get(job_id, [])
+        if queue in queues:
+            queues.remove(queue)
+
+    async def submit_upload(
+        self,
+        data: bytes,
+        filename: str,
+        *,
+        profile: str = "api",
+        skip_dynamic: bool = False,
+        skip_review: bool = False,
+        webhook_url: str | None = None,
+        device_serial: str | None = None,
+        vision_model: str | None = None,
+    ) -> _StubJob:
+        job = _StubJob(
+            "job-upload",
+            apk_path=filename,
+            stage="queued",
+            progress=0.0,
+            profile=profile,
+            skip_dynamic=skip_dynamic,
+            device_serial=device_serial,
+        )
+        self.jobs[job.job_id] = job
+        return job
 
 
 class _StubExecutor(Executor):
@@ -135,21 +263,33 @@ def console(tmp_path: Path):
     catalogs = {"app-1": _catalog("app-1")}
     persisted: list[str] = []
     executor = _StubExecutor()
+    skills_dir = tmp_path / "skills"
+    skill_dir = skills_dir / "chatgpt-android"
+    skill_dir.mkdir(parents=True)
+    shutil.copyfile(
+        Path(__file__).parent / "fixtures" / "ui" / "chatgpt_skill.md",
+        skill_dir / "SKILL.md",
+    )
+    registry = SkillRegistry(skills_dir)
+    registry.load_all()
+    job_manager = _StubJobManager()
     deps = ConsoleDeps(
         catalogs=catalogs,
         catalog_paths={},
         persist_catalog=persisted.append,
-        job_manager=_StubJobManager(),  # type: ignore[arg-type]
+        job_manager=job_manager,  # type: ignore[arg-type]
         session_manager=SessionManager(store_path=tmp_path / "sessions.json"),
         audit_logger=AuditLogger(),
         rate_limiter=RateLimiter(max_requests=100, window_seconds=60),
         executor=executor,
         store=store,
         data_dir=tmp_path,
+        skill_registry=registry,
     )
     app = FastAPI()
     app.include_router(build_console_router(deps))
     client = TestClient(app)
+    client.job_manager = job_manager  # type: ignore[attr-defined]
     yield client, catalogs, persisted, executor, store
     store.close()
 
@@ -345,3 +485,114 @@ def test_jobs_listing(console):
     client, _catalogs, _persisted, _executor, _store = console
     assert client.get("/api/jobs").json() == []
     assert client.get("/api/jobs/missing").status_code == 404
+
+
+def test_job_dto_and_result_endpoints(console):
+    client, _catalogs, _persisted, _executor, _store = console
+    job_manager = client.job_manager  # type: ignore[attr-defined]
+    job_manager.jobs["job-1"] = _StubJob(
+        "job-1",
+        stage="complete",
+        profile="uichat",
+        skip_dynamic=False,
+        skill_id="chatgpt-android",
+        skill_path="skills/chatgpt-android/SKILL.md",
+        skill_verified=True,
+        verified_dynamically=True,
+        warnings=["static-only fallback used"],
+        ui_framework="NATIVE_VIEW",
+        launcher_activity="com.openai.chatgpt/.MainActivity",
+    )
+    job_manager.logs["job-1"] = (
+        "[12:00:00] complete stage=complete progress=1.00 skill_id=chatgpt-android"
+    )
+
+    listing = client.get("/api/jobs").json()
+    assert listing[0]["id"] == "job-1"
+    assert listing[0]["job_id"] == "job-1"
+    assert listing[0]["profile"] == "uichat"
+    assert listing[0]["mode"] == "dynamic"
+    assert listing[0]["skillId"] == "chatgpt-android"
+    assert listing[0]["skillPath"].endswith("SKILL.md")
+    assert listing[0]["verified"] is True
+    assert listing[0]["outputKind"] == "skill"
+    assert listing[0]["outputName"] == "chatgpt-android"
+    assert listing[0]["verification"]["verifiedDynamically"] is True
+    assert listing[0]["warnings"] == ["static-only fallback used"]
+
+    result = client.get("/api/jobs/job-1/result").json()
+    assert result["status"] == "completed"
+    assert result["skill_id"] == "chatgpt-android"
+    assert result["verified"] is True
+    assert result["verification"]["skillPath"].endswith("SKILL.md")
+
+    log = client.get("/api/jobs/job-1/log")
+    assert log.status_code == 200
+    assert log.text.startswith("[12:00:00]")
+
+    artifact = client.get("/api/jobs/job-1/artifact")
+    assert artifact.status_code == 200
+    assert artifact.content.startswith(b"PK")
+
+    events = client.get("/api/jobs/job-1/events")
+    assert events.status_code == 200
+    assert "event: done" in events.text
+    assert "chatgpt-android" in events.text
+
+    assert client.get("/api/jobs/missing/result").status_code == 404
+    assert client.get("/api/jobs/missing/log").status_code == 404
+    assert client.get("/api/jobs/missing/artifact").status_code == 404
+    assert client.get("/api/jobs/missing/events").status_code == 404
+
+
+def test_job_submit_upload_apk_file(console):
+    client, _catalogs, _persisted, _executor, _store = console
+    response = client.post(
+        "/api/jobs",
+        files={"apk_file": ("demo.apk", b"PK\x03\x04demo", "application/octet-stream")},
+        data={"profile": "uichat", "skip_dynamic": "true"},
+    )
+    assert response.status_code == 202
+    body = response.json()
+    assert body["job_id"] == "job-upload"
+    assert body["profile"] == "uichat"
+    assert body["mode"] == "static"
+    assert body["skipDynamic"] is True
+
+
+def test_skills_endpoints(console):
+    client, _catalogs, _persisted, _executor, _store = console
+    skills = client.get("/api/skills").json()
+    assert len(skills) == 1
+    assert skills[0]["skillId"] == "chatgpt-android"
+    assert skills[0]["displayName"] == "ChatGPT"
+    assert skills[0]["packageName"] == "com.openai.chatgpt"
+    assert skills[0]["verifiedDynamically"] is True
+    assert "send_message" in skills[0]["capabilities"]
+
+    spec = client.get("/api/skills/chatgpt-android").json()
+    assert spec["frontmatter"]["skill_id"] == "chatgpt-android"
+
+    markdown = client.get("/api/skills/chatgpt-android/skill.md")
+    assert markdown.status_code == 200
+    assert "# block: selectors" in markdown.text
+
+    mcp = client.get("/api/skills/chatgpt-android/mcp").json()
+    assert mcp["skillId"] == "chatgpt-android"
+    assert mcp["config"]["mcpServers"]["apk2skill"]["command"] == "apk2skill"
+    assert "serve-mcp" in mcp["config"]["mcpServers"]["apk2skill"]["args"]
+    assert len(mcp["tools"]) == 8
+    assert "Install and Configure" in mcp["instructions"]
+
+    report = client.post(
+        "/api/skills/chatgpt-android/verify", json={"static_only": True}
+    ).json()
+    assert report["ok"] is True
+    assert report["rolesMissing"] == []
+
+    assert client.get("/api/skills/missing").status_code == 404
+    assert client.get("/api/skills/missing/skill.md").status_code == 404
+    assert client.get("/api/skills/missing/mcp").status_code == 404
+    assert client.post("/api/skills/missing/verify", json={"static_only": True}).status_code == 404
+    assert client.get("/api/apps/app-1/skill.md").status_code == 404
+
