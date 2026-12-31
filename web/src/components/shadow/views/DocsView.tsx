@@ -41,7 +41,22 @@ const MCP_SETUP = `{
 // Streamable HTTP transport:
 // apk2skill serve-mcp --skills-dir ./skills --transport http --port 17382`;
 
-const AUTH_CURL = `# Public auth status (no session required)\ncurl https://shadow-apk-gateway.zero-api.dev/api/auth/status\n\n# Sign in with password + Google Authenticator code\ncurl -c cookies.txt -X POST https://shadow-apk-gateway.zero-api.dev/api/auth/login \\\n  -H "content-type: application/json" \\\n  -d '{"username":"admin","password":"…","totp_code":"123456"}'\n\n# Authenticated console API call (cookie or Bearer token)\ncurl -b cookies.txt https://shadow-apk-gateway.zero-api.dev/api/stats\ncurl -H "Authorization: Bearer <token>" https://shadow-apk-gateway.zero-api.dev/api/stats\n\n# Sign out (revokes the session server-side)\ncurl -b cookies.txt -X POST https://shadow-apk-gateway.zero-api.dev/api/auth/logout`;\n\nconst STATIC_CLI = `# Static-only analysis (no emulator required)
+const AUTH_CURL = `# Public auth status (no session required)
+curl https://shadow-apk-gateway.zero-api.dev/api/auth/status
+
+# Sign in with password + Google Authenticator code
+curl -c cookies.txt -X POST https://shadow-apk-gateway.zero-api.dev/api/auth/login \
+  -H "content-type: application/json" \
+  -d '{"username":"admin","password":"…","totp_code":"123456"}'
+
+# Authenticated console API call (cookie or Bearer token)
+curl -b cookies.txt https://shadow-apk-gateway.zero-api.dev/api/stats
+curl -H "Authorization: Bearer <token>" https://shadow-apk-gateway.zero-api.dev/api/stats
+
+# Sign out (revokes the session server-side)
+curl -b cookies.txt -X POST https://shadow-apk-gateway.zero-api.dev/api/auth/logout`;
+
+const STATIC_CLI = `# Static-only analysis (no emulator required)
 python -m apps.extractor.src.cli analyze --apk ./my-app.apk --out ./output
 
 # → output/ingest_manifest.json   (APK metadata)
