@@ -32,6 +32,7 @@
   <a href="#-dynamic-analysis">Dynamic Analysis</a> •
   <a href="#-review-cli">Review CLI</a> •
   <a href="#-gateway-api">Gateway API</a> •
+  <a href="#-web-console">Web Console</a> •
   <a href="#-configuration">Configuration</a> •
   <a href="#-faq--deep-dives">FAQ</a> •
   <a href="#-contributing">Contributing</a>
@@ -467,7 +468,24 @@ shadow-apk-gateway/
 │           ├── review_cli.py       # Rich terminal review tool
 │           ├── audit.py            # Structured audit logging
 │           ├── rate_limit.py       # Sliding-window limiter
-│           └── auth.py             # API key middleware
+│           ├── auth.py             # API key middleware
+│           └── console/            # Console API (SQLite store, keys, DTOs)
+│               ├── store.py        # reviews, scenarios, audit, keys, sessions
+│               ├── router.py       # /api/* console endpoints
+│               ├── keys.py         # key auth, scopes, rate limit, metering
+│               ├── dto.py          # console DTO mappers
+│               ├── signals.py      # signal contribution scoring
+│               └── diff.py         # multi-app diff helpers
+│
+├── 🖥️ web/                          # Next.js 16 console (UI + BFF)
+│   ├── src/app/                    # App Router pages + /v1 AI gateway
+│   ├── src/components/shadow/      # 13 console views + phone/chat UI
+│   ├── src/lib/                    # gateway client, AI, templates, device
+│   ├── mini-services/              # Bun: device-service, damru-service, pipeline-ws
+│   ├── prisma/                     # Workflow templates/runs + pilot chat
+│   ├── scripts/                    # services launcher + postbuild
+│   ├── Dockerfile                  # Next.js standalone image
+│   └── Dockerfile.services         # Bun mini-services image
 │
 ├── 📁 examples/                     # Sample catalogs and quickstart
 │   └── quickstart/
@@ -652,22 +670,93 @@ The `Analyze APK` GitHub Actions workflow (`.github/workflows/analyze-apk.yml`) 
 
 ---
 
+## 🖥️ Web Console
+
+The repository ships a production Next.js 16 + React 19 + Tailwind + shadcn console with 13 views (Dashboard, Apps, Actions, Review, Replay/Diff, Scenarios/Mock Lab, Analytics, Audit, Keys, Jobs/Pipeline, Templates, Phone, Damru, Access, Docs). The console is a UI + BFF; the Python gateway owns the catalog, execution, audit, keys, sessions, jobs, scenarios, and Damru state.
+
+### Architecture
+
+- **Python gateway (<code>apps/gateway/src/console/</code>)** — SQLite console store (<code>GATEWAY_DATA_DIR/console.db</code>) plus the existing catalog/executor/job manager. All <code>/api/*</code> console endpoints live here.
+- **Next.js console (<code>web/</code>)** — UI, workflow templates/runs and pilot chat (Prisma SQLite), the OpenAI/Anthropic-compatible <code>/v1/*</code> AI gateway, and device/agent routes. A runtime catch-all proxy (<code>src/app/api/[...path]/route.ts</code>) forwards every other <code>/api/*</code> call to <code>GATEWAY_URL</code>.
+- **AI gateway** — OpenProxy OpenAI-compatible inference (<code>OPENPROXY_BASE_URL</code>, <code>OPENPROXY_API_KEY</code>). The model catalog is fetched live from OpenProxy <code>/models</code> (60s cache); keys are verified and metered through the Python gateway (<code>/api/keys/verify</code>, <code>/api/keys/usage</code>); compiled apk2skill skills are exposed alongside models and routed to the Python runtime.
+- **Mini-services (Bun)** — <code>device-service</code> (real adb/uiautomator device plane, ports 3012/3013), <code>damru-service</code> (live-only Damru stealth farm, ports 3010/3011), and <code>pipeline-ws</code> (job progress push, port 3003). Nothing is simulated: when a device or Damru host is offline, the operations fail with real errors.
+
+### Run locally
+
+~~~bash
+# 1. Python gateway (terminal 1)
+pip install -e ".[dev]"
+export GATEWAY_CATALOGS_DIR=examples/quickstart
+uvicorn apps.gateway.src.main:app --host 127.0.0.1 --port 8080
+
+# 2. Console (terminal 2)
+cd web
+cp .env.example .env          # set OPENPROXY_API_KEY for AI features
+pnpm install
+pnpm db:push                  # creates web/data/console.db
+pnpm dev                      # http://localhost:3000
+
+# 3. Mini-services (terminal 3, optional — needs Bun + Android device/emulator)
+pnpm services
+~~~
+
+### Console environment
+
+| Variable | Purpose |
+| --- | --- |
+| <code>DATABASE_URL</code> | Prisma SQLite URL for workflow templates/runs + pilot chat (default <code>file:../data/console.db</code>, resolved from <code>prisma/</code>). |
+| <code>GATEWAY_URL</code> | Python gateway base URL (default <code>http://127.0.0.1:8080</code>). |
+| <code>GATEWAY_API_KEY</code> | Optional operator key sent by server-side console helpers. |
+| <code>OPENPROXY_BASE_URL</code> / <code>OPENPROXY_API_KEY</code> | OpenProxy OpenAI-compatible inference endpoint and key. |
+| <code>OPENPROXY_MODEL</code> / <code>OPENPROXY_VISION_MODEL</code> | Default text/vision routes (default <code>auto</code>). |
+| <code>DEVICE_SERVICE_URL</code> / <code>DAMRU_SERVICE_URL</code> | Mini-service REST endpoints (defaults <code>http://127.0.0.1:3013</code> / <code>:3011</code>). |
+| <code>NEXT_PUBLIC_PIPELINE_SOCKET_URL</code> / <code>NEXT_PUBLIC_DAMRU_SOCKET_URL</code> | Browser socket.io endpoints (defaults use the Caddy <code>XTransformPort</code> proxy). |
+
+### Verification
+
+~~~bash
+cd web
+pnpm typecheck     # Next app + Bun mini-services
+pnpm lint          # ESLint (React 19 / Next 16 rules)
+pnpm build         # Next standalone build + postbuild asset copy
+~~~
+
+### Docker
+
+~~~bash
+# Gateway + console + migration (static mode)
+docker compose -f docker-compose.yml -f docker-compose.static.yml up --build
+
+# Full console profile (adds the Bun mini-services; needs host ADB + Docker socket)
+docker compose --profile console up --build
+~~~
+
+The <code>web</code> service builds the standalone Next.js image (<code>web/Dockerfile</code>), <code>web-migrate</code> pushes the Prisma schema into the <code>web-data</code> volume, and <code>mini-services</code> builds <code>web/Dockerfile.services</code>. The console is at http://localhost:3000 and the gateway at http://localhost:8080.
+
+---
+
 ## 🐳 Docker
 
 ```bash
-# Build and run
-docker-compose up --build
+# Static mode: gateway + console + Prisma migration
+docker compose -f docker-compose.yml -f docker-compose.static.yml up --build
+
+# Full console profile: adds the Bun mini-services (needs host ADB + Docker socket)
+docker compose --profile console up --build
 
 # Gateway available at http://localhost:8080
+# Console available at http://localhost:3000
 # API docs at http://localhost:8080/docs
 ```
 
-The Docker image includes:
+The gateway image includes:
 - Python 3.11 slim runtime
 - OpenJDK 17 (for apktool pinned to v2.9.3)
 - Non-root `gateway` user for enhanced security
 - All Python dependencies pre-installed
 - Health check on `/health` endpoint
+
+The console image (`web/Dockerfile`) is a multi-stage Next.js 16 standalone build running as a non-root `console` user. `web-migrate` applies the Prisma schema to the `web-data` volume before the console starts. `web/Dockerfile.services` packages the three Bun mini-services with `adb`, `python3`, and the Docker CLI for Damru workers.
 
 ### apk2skill runtime service
 

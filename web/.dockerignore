@@ -1,0 +1,11 @@
+node_modules
+.next
+data
+logs
+public/shots
+storage/apks/*.apk
+.env
+.env.*
+!.env.example
+*.log
+eslint.json

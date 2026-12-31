@@ -1,0 +1,97 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Workflow Templates: reusable automation blueprints ─────────────
+// A template is an ordered chain of typed steps (the DSL lives in
+// src/lib/templates/types.ts). Built-ins ship with the console; users can
+// clone/customize them via the UI editor or the AI-chat customizer.
+model WorkflowTemplate {
+  id            String   @id @default(cuid())
+  slug          String   @unique
+  name          String
+  category      String // chat | email | dev | finance | social | forms | commerce | health | news | travel
+  icon          String // lucide icon name, e.g. "Bot"
+  accent        String   @default("emerald") // emerald | amber | violet | cyan | rose | lime | orange | teal | fuchsia | sky
+  description   String
+  version       Int      @default(1)
+  paramsSchema  String   @default("[]") // JSON: TemplateParam[]
+  defaultParams String   @default("{}") // JSON: Record<string, string|number|boolean>
+  steps         String   @default("[]") // JSON: WorkflowStep[]
+  capabilities  String   @default("{}") // JSON: TemplateCapabilities
+  isBuiltIn     Boolean  @default(false)
+  enabled       Boolean  @default(true)
+  usageCount    Int      @default(0)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  runs          WorkflowRun[]
+}
+
+// ─── One execution of a template — durable record of a real run ─────
+model WorkflowRun {
+  id              String    @id @default(cuid())
+  templateId      String
+  template        WorkflowTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  appId           String? // optional bound gateway app (context for emit_api)
+  trigger         String    @default("manual") // manual | api | chat
+  status          String    @default("queued") // queued | running | succeeded | failed | cancelled
+  params          String    @default("{}") // resolved params JSON
+  capabilities    String    @default("{}") // effective capabilities JSON (snapshot)
+  progress        Float     @default(0) // 0..1
+  stepIndex       Int       @default(0) // currently executing step index
+  totalSteps      Int       @default(0)
+  currentStepName String    @default("")
+  output          String? // JSON final output {summary, artifacts[]}
+  error           String?
+  startedAt       DateTime?
+  finishedAt      DateTime?
+  lastHeartbeatAt DateTime?
+  createdAt       DateTime  @default(now())
+  steps           WorkflowStepRun[]
+
+  @@index([templateId, createdAt])
+  @@index([status])
+}
+
+// ─── Per-step state of a run (timeline + logs + output) ─────────────
+model WorkflowStepRun {
+  id         String    @id @default(cuid())
+  runId      String
+  run        WorkflowRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+  index      Int
+  key        String
+  name       String
+  kind       String // WorkflowStepKind
+  status     String    @default("pending") // pending | running | succeeded | failed | skipped | cancelled
+  attempt    Int       @default(0)
+  logs       String    @default("[]") // JSON: [{ts, level, msg}]
+  detail     String    @default("{}") // JSON step output/summary (kind-specific)
+  error      String?
+  durationMs Int?
+  startedAt  DateTime?
+  finishedAt DateTime?
+
+  @@index([runId, index])
+}
+
+// ─── AI Device Pilot: conversational memory for the phone-control chat ──────
+// One row per chat bubble in the AI Co-pilot sidebar that sits next to the
+// REAL phone view. `role` is "user" (operator instruction) or "assistant"
+// (the VLM pilot's execution report). `meta` carries the structured execution
+// trace: every ADB action with calibrated coordinates, reasons, timing and
+// screenshot evidence URLs, so past runs can be replayed/audited from DB.
+model ChatMessage {
+  id        Int      @id @default(autoincrement())
+  role      String // "user" | "assistant"
+  text      String
+  meta      String   @default("{}") // JSON: { steps: [{action, reason, coords, screenshot, durationMs, ok}], model, stepCount }
+  sessionId String   @default("main") // chat partition (default shared console session)
+  timestamp DateTime @default(now())
+
+  @@index([sessionId, timestamp])
+}

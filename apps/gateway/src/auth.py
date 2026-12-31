@@ -17,14 +17,16 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 
 # Paths excluded from authentication
-AUTH_EXEMPT_PATHS = frozenset({
-    "/health",
-    "/healthz",
-    "/ready",
-    "/docs",
-    "/openapi.json",
-    "/redoc",
-})
+AUTH_EXEMPT_PATHS = frozenset(
+    {
+        "/health",
+        "/healthz",
+        "/ready",
+        "/docs",
+        "/openapi.json",
+        "/redoc",
+    }
+)
 
 
 class AuthMiddleware(BaseHTTPMiddleware):
@@ -44,8 +46,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
         self.api_key = api_key or os.environ.get("GATEWAY_API_KEY", "")
 
     async def dispatch(self, request: Request, call_next):
-        # Skip auth for exempt paths
-        if request.url.path in AUTH_EXEMPT_PATHS:
+        # Skip auth for exempt paths. The console API (/api/*) enforces its own
+        # scope model (X-Api-Key + issued keys) inside the router.
+        if request.url.path in AUTH_EXEMPT_PATHS or request.url.path.startswith("/api/"):
             return await call_next(request)
 
         if self.api_key:

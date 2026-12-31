@@ -73,7 +73,90 @@ services:
       timeout: 5s
       retries: 3
 
+  web-migrate:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+      target: builder
+    command: [ "sh", "-c", "pnpm db:push" ]
+    environment:
+      - DATABASE_URL=file:/app/data/console.db
+    volumes:
+      - web-data:/app/data
+    profiles:
+      - console
+      - static
+      - dynamic
+      - uichat
+    restart: "no"
+
+  web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+      args:
+        NEXT_PUBLIC_PIPELINE_SOCKET_URL: http://localhost:3003
+        NEXT_PUBLIC_DAMRU_SOCKET_URL: http://localhost:3010
+    ports:
+      - "3000:3000"
+    volumes:
+      - web-data:/app/data
+    environment:
+      - DATABASE_URL=file:/app/data/console.db
+      - GATEWAY_URL=http://gateway:8080
+      - GATEWAY_API_KEY=${GATEWAY_API_KEY:-}
+      - OPENPROXY_BASE_URL=${OPENPROXY_BASE_URL:-https://free.zero-api.dev/v1}
+      - OPENPROXY_API_KEY=${OPENPROXY_API_KEY:-}
+      - OPENPROXY_MODEL=${OPENPROXY_MODEL:-auto}
+      - OPENPROXY_VISION_MODEL=${OPENPROXY_VISION_MODEL:-auto}
+      - DEVICE_SERVICE_URL=http://mini-services:3013
+      - DAMRU_SERVICE_URL=http://mini-services:3011
+    depends_on:
+      gateway:
+        condition: service_healthy
+      web-migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    profiles:
+      - console
+      - static
+      - dynamic
+      - uichat
+    healthcheck:
+      test: [ "CMD", "node", "-e", "fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  mini-services:
+    build:
+      context: ./web
+      dockerfile: Dockerfile.services
+    ports:
+      - "3003:3003"
+      - "3010:3010"
+      - "3011:3011"
+      - "3012:3012"
+      - "3013:3013"
+    volumes:
+      - ./web/storage:/app/storage
+      - ./web/logs:/app/logs
+      - /var/run/docker.sock:/var/run/docker.sock
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      - GATEWAY_URL=http://gateway:8080
+      - ADB_SERVER_SOCKET=tcp:host.docker.internal:5037
+      - DAMRU_PYTHON=python3
+    depends_on:
+      gateway:
+        condition: service_healthy
+    restart: unless-stopped
+    profiles:
+      - console
+
 volumes:
   output:
   data:
   skills:
+  web-data:
