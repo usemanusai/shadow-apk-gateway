@@ -8,7 +8,7 @@ import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
 
-from apps.analyzer.src.ui_device import UIDevice
+from apps.analyzer.src.ui_device import DeviceError, UIDevice
 from apps.analyzer.src.ui_diff import node_center, parse_hierarchy
 from apps.runtime.src.device_pool import DevicePool
 from apps.runtime.src.extractor import ResponseExtractor
@@ -58,11 +58,15 @@ class SkillController:
             device = self._device()
             snapshot = await self._snapshot(device)
             state = self._state_machine.detect(snapshot)
+            activity = snapshot.activity
+            foreground_package = (
+                activity.split("/", 1)[0] if activity and "/" in activity else None
+            )
             return {
                 "skill_id": self.skill.frontmatter.skill_id,
                 "state": state.value,
-                "foreground_package": self.skill.frontmatter.package_name,
-                "activity": snapshot.activity,
+                "foreground_package": foreground_package,
+                "activity": activity,
                 "active_model": None,
             }
 
@@ -120,8 +124,11 @@ class SkillController:
                 raise SkillRuntimeError("INPUT_PROMPT not found in the current UI")
             self._tap(device, input_resolved.node)
             await self._sleep(0.2)
-            device.set_clipboard(prompt)
-            device.press("KEYCODE_PASTE")
+            try:
+                device.set_clipboard(prompt)
+                device.press("KEYCODE_PASTE")
+            except DeviceError:
+                device.input_text(prompt)
             await self._sleep(0.2)
 
             snapshot = await self._snapshot(device)
@@ -245,7 +252,7 @@ class SkillController:
         role_selectors = self.skill.selectors.get(role)
         if role_selectors is None:
             return None
-        return self._resolver.resolve(snapshot, role_selectors)
+        return self._resolver.resolve(snapshot, role_selectors, role=role)
 
     def _tap(self, device: UIDevice, node) -> None:
         x, y = node_center(node)
@@ -267,6 +274,14 @@ class SkillController:
     async def _ensure_ready(self, device: UIDevice) -> UISnapshot:
         snapshot = await self._snapshot(device)
         state = self._state_machine.detect(snapshot)
+        if state == AppState.UNINITIALIZED:
+            device.start_app(
+                self.skill.frontmatter.package_name,
+                self.skill.frontmatter.launcher_activity,
+            )
+            await self._sleep(1.0)
+            snapshot = await self._snapshot(device)
+            state = self._state_machine.detect(snapshot)
         if state == AppState.AUTH_REQUIRED:
             raise AuthRequiredError(
                 "App requires authentication. Complete login manually on the device and retry."
@@ -280,15 +295,13 @@ class SkillController:
                 await self._sleep(0.3)
                 snapshot = await self._snapshot(device)
                 state = self._state_machine.detect(snapshot)
+                if state == AppState.AUTH_REQUIRED:
+                    raise AuthRequiredError(
+                        "App requires authentication. Complete login manually on the "
+                        "device and retry."
+                    )
                 if state != AppState.MODAL_BLOCKED:
                     break
-        if state == AppState.UNINITIALIZED:
-            device.start_app(
-                self.skill.frontmatter.package_name,
-                self.skill.frontmatter.launcher_activity,
-            )
-            await self._sleep(1.0)
-            snapshot = await self._snapshot(device)
         return snapshot
 
     async def _new_chat_unlocked(self, device: UIDevice, snapshot: UISnapshot) -> UISnapshot:

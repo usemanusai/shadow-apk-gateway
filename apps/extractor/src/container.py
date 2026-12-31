@@ -118,7 +118,7 @@ def _read_manifest_json(workspace: Path) -> dict | None:
             continue
         try:
             data = json.loads(candidate.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             continue
         if isinstance(data, dict):
             return data

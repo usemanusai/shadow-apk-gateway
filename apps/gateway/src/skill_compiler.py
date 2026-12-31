@@ -131,9 +131,8 @@ def compile_skill(
     workflows = _build_workflows(selectors)
     capabilities = _build_capabilities(selectors)
     verified = bool(
-        findings.role_selectors
-        and not findings.needs_human
-        and all(role in selectors for role in REQUIRED_ROLES)
+        not findings.needs_human
+        and all(findings.role_selectors.get(role.value) for role in REQUIRED_ROLES)
     )
 
     frontmatter = SkillFrontmatter(
@@ -230,16 +229,18 @@ def verify_skill(
         )
         resolver = SelectorResolver()
         for role, role_selectors in spec.selectors.items():
-            resolved = resolver.resolve(snapshot, role_selectors)
+            resolved = resolver.resolve(snapshot, role_selectors, role=role)
             if resolved is not None:
                 roles_resolved[role.value] = resolved.selector_type.value
             else:
                 roles_missing.append(role.value)
         StateMachine(spec, resolver).detect(snapshot)
-        verified_dynamically = True
         for role in REQUIRED_ROLES:
-            if role.value in roles_missing:
+            if role.value not in roles_resolved:
+                if role.value not in roles_missing:
+                    roles_missing.append(role.value)
                 issues.append(f"Role {role.value} did not resolve on the live device")
+        verified_dynamically = all(role.value in roles_resolved for role in REQUIRED_ROLES)
 
     return VerificationReport(
         ok=not issues,
@@ -343,30 +344,39 @@ def _text_regex(value: str) -> str:
 # ----------------------------------------------------------------------
 
 
+def _role_or_text_rule(
+    selectors: dict[ElementRole, RoleSelectors],
+    roles: list[ElementRole],
+    text_regex: list[str],
+) -> StateRule:
+    """Prefer compiled role selectors; fall back to text when none exist."""
+    available = [role for role in roles if role in selectors]
+    if available:
+        return StateRule(any_role_present=available)
+    return StateRule(any_text_regex=text_regex)
+
+
 def _build_states(selectors: dict[ElementRole, RoleSelectors]) -> dict[AppState, StateRule]:
     states: dict[AppState, StateRule] = {
-        AppState.AUTH_REQUIRED: StateRule(
-            any_text_regex=[
-                r"(?i)(sign in|log in|login|continue with google|create account|sign up)"
-            ],
-            any_role_present=[ElementRole.GATE_AUTH_REQUIRED],
+        AppState.AUTH_REQUIRED: _role_or_text_rule(
+            selectors,
+            [ElementRole.GATE_AUTH_REQUIRED],
+            [r"(?i)(sign in|log in|login|continue with google|create account|sign up)"],
         ),
-        AppState.MODAL_BLOCKED: StateRule(
-            any_text_regex=[r"(?i)(not now|maybe later|skip|dismiss|no thanks)"],
-            any_role_present=[ElementRole.ACTION_DISMISS_MODAL],
+        AppState.MODAL_BLOCKED: _role_or_text_rule(
+            selectors,
+            [ElementRole.ACTION_DISMISS_MODAL],
+            [r"(?i)(not now|maybe later|skip|dismiss|no thanks)"],
         ),
-        AppState.STREAMING: StateRule(
-            any_text_regex=[r"(?i)(thinking|generating|searching|typing|streaming)"],
-            any_role_present=[
-                ElementRole.INDICATOR_STREAMING,
-                ElementRole.ACTION_STOP_GENERATION,
-            ],
+        AppState.STREAMING: _role_or_text_rule(
+            selectors,
+            [ElementRole.INDICATOR_STREAMING, ElementRole.ACTION_STOP_GENERATION],
+            [r"(?i)(thinking|generating|searching|typing|streaming)"],
         ),
-        AppState.ERROR_RATE_LIMITED: StateRule(
-            any_text_regex=[
-                r"(?i)(rate limit|quota|try again later|too many requests|something went wrong)"
-            ],
-            any_role_present=[ElementRole.BANNER_ERROR_OR_LIMIT],
+        AppState.ERROR_RATE_LIMITED: _role_or_text_rule(
+            selectors,
+            [ElementRole.BANNER_ERROR_OR_LIMIT],
+            [r"(?i)(rate limit|quota|try again later|too many requests|something went wrong)"],
         ),
         AppState.COMPOSING: StateRule(
             all_roles_present=[ElementRole.INPUT_PROMPT],
@@ -378,10 +388,7 @@ def _build_states(selectors: dict[ElementRole, RoleSelectors]) -> dict[AppState,
         ),
         AppState.IDLE_ACTIVE_CHAT: StateRule(
             all_roles_present=[ElementRole.INPUT_PROMPT],
-            any_role_present=[
-                ElementRole.CONTAINER_LATEST_RESPONSE,
-                ElementRole.CONTAINER_MESSAGE_LIST,
-            ],
+            any_role_present=[ElementRole.CONTAINER_LATEST_RESPONSE],
             absent_roles=[
                 ElementRole.INDICATOR_STREAMING,
                 ElementRole.ACTION_STOP_GENERATION,

@@ -96,3 +96,99 @@ async def test_prober_dismisses_modal(tmp_path):
 
     assert "MODAL_BLOCKED" in findings.observed_states
     assert device.taps
+    assert 100 <= device.taps[0][0] <= 980 and 1000 <= device.taps[0][1] <= 1120
+    assert (tmp_path / "ui_snapshots" / "01b_after_dismiss.xml").is_file()
+    assert "INPUT_PROMPT not found in idle state" not in findings.notes
+    assert "probe_2_composing" in findings.probes_run
+
+
+@pytest.mark.asyncio
+async def test_prober_writes_streaming_and_completed_xml(tmp_path):
+    device = make_chat_device()
+    clock = FakeClock()
+    prober = UIProber(device, _config(), sleep=clock.sleep, clock=clock.clock)
+    manifest = make_manifest()
+    static_candidates = run_ui_static_analysis(manifest)
+
+    await prober.run(manifest, static_candidates, tmp_path)
+
+    assert (tmp_path / "ui_snapshots" / "03_streaming.xml").is_file()
+    assert (tmp_path / "ui_snapshots" / "04_completed.xml").is_file()
+
+
+@pytest.mark.asyncio
+async def test_prober_detects_auth_after_send(tmp_path):
+    device = FakeDevice(serial="fake", snapshots=[xml("idle")])
+    state = {"phase": "idle"}
+
+    def on_tap(x: int, y: int) -> None:
+        if 40 <= x <= 860 and 2060 <= y <= 2200:
+            state["phase"] = "composing"
+            device.snapshots = [xml("composing")]
+        elif 900 <= x <= 1040 and 2060 <= y <= 2200 and state["phase"] == "composing":
+            state["phase"] = "auth"
+            device.snapshots = [xml("auth")]
+
+    device.on_tap = on_tap
+    clock = FakeClock()
+    prober = UIProber(device, _config(), sleep=clock.sleep, clock=clock.clock)
+    manifest = make_manifest()
+    static_candidates = run_ui_static_analysis(manifest)
+
+    findings = await prober.run(manifest, static_candidates, tmp_path)
+
+    assert findings.needs_human is True
+    assert "AUTH_REQUIRED" in findings.observed_states
+    assert "IDLE_ACTIVE_CHAT" not in findings.observed_states
+    assert "probe_4_copy_verify" not in findings.probes_run
+
+
+@pytest.mark.asyncio
+async def test_prober_does_not_complete_while_stop_visible(tmp_path):
+    device = FakeDevice(serial="fake", snapshots=[xml("idle")])
+    state = {"phase": "idle"}
+
+    def on_tap(x: int, y: int) -> None:
+        if 40 <= x <= 860 and 2060 <= y <= 2200:
+            state["phase"] = "composing"
+            device.snapshots = [xml("composing")]
+        elif 900 <= x <= 1040 and 2060 <= y <= 2200 and state["phase"] == "composing":
+            state["phase"] = "streaming"
+            device.snapshots = [xml("streaming_1")]
+
+    device.on_tap = on_tap
+    clock = FakeClock()
+    config = _config()
+    config.max_generation_timeout_ms = 3000
+    prober = UIProber(device, config, sleep=clock.sleep, clock=clock.clock)
+    manifest = make_manifest()
+    static_candidates = run_ui_static_analysis(manifest)
+
+    findings = await prober.run(manifest, static_candidates, tmp_path)
+
+    assert "Generation timeout during probe 3" in findings.notes
+    assert "IDLE_ACTIVE_CHAT" not in findings.observed_states
+    assert findings.generation_ms is None
+    assert not (tmp_path / "ui_snapshots" / "04_completed.xml").is_file()
+    assert (tmp_path / "ui_snapshots" / "04_timeout.xml").is_file()
+
+
+@pytest.mark.asyncio
+async def test_prober_reports_prompt_injection_failure(tmp_path):
+    device = FakeDevice(serial="fake", snapshots=[xml("idle")])
+
+    def on_tap(x: int, y: int) -> None:
+        if 40 <= x <= 860 and 2060 <= y <= 2200:
+            device.snapshots = [xml("idle")]
+
+    device.on_tap = on_tap
+    clock = FakeClock()
+    prober = UIProber(device, _config(), sleep=clock.sleep, clock=clock.clock)
+    manifest = make_manifest()
+    static_candidates = run_ui_static_analysis(manifest)
+
+    findings = await prober.run(manifest, static_candidates, tmp_path)
+
+    assert "Prompt injection failed: input is empty after paste" in findings.notes
+    assert ElementRole.ACTION_SEND.value not in findings.role_selectors
+    assert findings.probes_run == ["probe_1_idle", "probe_2_composing"]

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 from packages.core_schema.models.skill_spec import RoleSelectors
 from packages.core_schema.models.ui_snapshot import UINode, UISnapshot
-from packages.core_schema.models.ui_taxonomy import SelectorCandidate, SelectorType
+from packages.core_schema.models.ui_taxonomy import ElementRole, SelectorCandidate, SelectorType
 
 _XPATH_GLOBAL_RE = re.compile(r"^//([^\[\s]+)(?:\[@([\w-]+)=(.+)\])?$")
 _XPATH_STEP_RE = re.compile(r"^node\[(\d+)\]$")
@@ -26,10 +26,20 @@ class ResolvedNode:
 class SelectorResolver:
     """Resolves element roles against a snapshot using ranked selectors."""
 
-    def resolve(self, snapshot: UISnapshot, role_selectors: RoleSelectors) -> ResolvedNode | None:
-        """Return the first node matched by the role's selector chain."""
+    def resolve(
+        self,
+        snapshot: UISnapshot,
+        role_selectors: RoleSelectors,
+        *,
+        role: ElementRole | None = None,
+    ) -> ResolvedNode | None:
+        """Return the first node matched by the role's selector chain.
+
+        For ``CONTAINER_LATEST_RESPONSE`` the last matching node wins so that
+        repeated message rows sharing a resource id resolve to the newest one.
+        """
         for depth, selector in enumerate(role_selectors.selectors):
-            node = self._match(snapshot, selector)
+            node = self._match(snapshot, selector, role=role)
             if node is not None:
                 return ResolvedNode(
                     node=node,
@@ -39,22 +49,32 @@ class SelectorResolver:
                 )
         return None
 
-    def _match(self, snapshot: UISnapshot, selector: SelectorCandidate) -> UINode | None:
+    def _match(
+        self,
+        snapshot: UISnapshot,
+        selector: SelectorCandidate,
+        *,
+        role: ElementRole | None = None,
+    ) -> UINode | None:
         value = selector.value
+        last = role == ElementRole.CONTAINER_LATEST_RESPONSE
         if selector.type == SelectorType.RESOURCE_ID and isinstance(value, str):
-            return self._match_resource_id(snapshot.nodes, value)
+            return self._match_resource_id(snapshot.nodes, value, last=last)
         if selector.type == SelectorType.CONTENT_DESC_REGEX and isinstance(value, str):
-            return self._match_regex(snapshot.nodes, value, attr="content_desc")
+            return self._match_regex(snapshot.nodes, value, attr="content_desc", last=last)
         if selector.type == SelectorType.TEXT_REGEX and isinstance(value, str):
-            return self._match_regex(snapshot.nodes, value, attr="text")
+            return self._match_regex(snapshot.nodes, value, attr="text", last=last)
         if selector.type == SelectorType.STRUCTURAL_XPATH and isinstance(value, str):
             return self._match_xpath(snapshot.nodes, value)
         if selector.type == SelectorType.NORMALIZED_BOUNDS and isinstance(value, list):
             return self._match_bounds(snapshot.nodes, value)
         return None
 
-    def _match_resource_id(self, nodes: list[UINode], value: str) -> UINode | None:
-        for node in nodes:
+    def _match_resource_id(
+        self, nodes: list[UINode], value: str, *, last: bool = False
+    ) -> UINode | None:
+        ordered = reversed(nodes) if last else nodes
+        for node in ordered:
             if not node.resource_id:
                 continue
             if node.resource_id == value:
@@ -63,12 +83,15 @@ class SelectorResolver:
                 return node
         return None
 
-    def _match_regex(self, nodes: list[UINode], pattern: str, *, attr: str) -> UINode | None:
+    def _match_regex(
+        self, nodes: list[UINode], pattern: str, *, attr: str, last: bool = False
+    ) -> UINode | None:
         try:
             regex = re.compile(pattern, re.IGNORECASE)
         except re.error:
             return None
-        for node in nodes:
+        ordered = reversed(nodes) if last else nodes
+        for node in ordered:
             text = getattr(node, attr)
             if text and regex.search(text):
                 return node
@@ -111,12 +134,16 @@ class SelectorResolver:
         if xpath.startswith("/"):
             segments = [segment for segment in xpath.split("/") if segment]
             roots = [node for node in nodes if node.parent_index is None]
-            if not roots:
+            if not roots or not segments:
                 return None
-            current = roots[0]
-            if segments and segments[0] == "node[1]":
-                segments = segments[1:]
-            for segment in segments:
+            first = _XPATH_STEP_RE.match(segments[0])
+            if not first:
+                return None
+            root_position = int(first.group(1))
+            if root_position < 1 or root_position > len(roots):
+                return None
+            current = roots[root_position - 1]
+            for segment in segments[1:]:
                 step = _XPATH_STEP_RE.match(segment)
                 if not step:
                     return None

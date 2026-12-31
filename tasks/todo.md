@@ -228,3 +228,67 @@ class VISION external;
 - **Verification:** `python -m ruff check .` → All checks passed; `python -m pytest tests/ -q` → 424 passed (328 existing + 96 new); `docker-compose.yml` YAML validated (`gateway`, `emulator`, `runtime`; `runtime` profile `uichat`); JS syntax checks + Node harness `ALL JS HARNESS CHECKS PASSED`; browser static SKILL.md parsed by Python `SkillSpec.from_markdown` (`chat-android`).
 - **Vision fallback:** OpenProxy Gate 1 client key (`tier_level: gate1_unlimited`, label `shadow-apk-gateway:apk2skill-vision`) stored in gitignored `.env` as `OPENPROXY_API_KEY`; verified HTTP 200 via `https://free.zero-api.dev/v1` with `OPENPROXY_VISION_MODEL=auto`.
 - **Open items:** `apk-skill-project` changes remain uncommitted pending approval; `capy/apk2skill-integration` branch PR pending.
+
+---
+
+## Section 4: CodeRabbit Review Fixes — Runtime Correctness, Compiler, Deployment (Completed: 2026-12-31)
+
+- [x] 4.1 Major fixes: latest-response selector resolves the last matching message (`selector_resolver.py` role-aware `resolve`); SSE emits final extracted text when no deltas were sent (`rest_api.py`); Dockerfile installs `adb` + `uichat` extras and compose shares a `skills` named volume owned by the `gateway` user (`Dockerfile`, `docker-compose.yml`).
+- [x] 4.2 Runtime fixes: foreground package read from device activity; auth/modal rechecked after app launch; clipboard write failures raise `DeviceError`, sentinel confirmed before Copy tap, stale clipboard rejected, controller falls back to `input_text`; XPath first step resolves against root nodes; registry skips invalid UTF-8 and auto-refreshes on file changes; REST `/health` auth-exempt; prompt usage from prompt; timeout/error mapped to 504/502 and SSE error events.
+- [x] 4.3 Compiler/prober fixes: `verified_dynamically` requires dynamic selector chains for required roles; live verification compares all required roles against `roles_resolved`; state rules use role evidence or text fallback; `IDLE_ACTIVE_CHAT` requires a response node; prober checks prompt injection, auth after Send, stop-button visibility before completion, keeps timeout separate, writes XML for polling snapshots, and verifies clipboard sentinel.
+- [x] 4.4 Schema/ingestion fixes: `normalized_bounds` validated as two finite 0..1 coordinates; `schema_version` required and validated on load; unknown blocks skipped before parsing; fence regex matches standalone lines; non-UTF-8 container metadata skipped; `ContainerError` translated to `IngestError`; `android:id/` namespace preserved; repeated resource IDs paired one-to-one in snapshot diff; `Override size` preferred; `uiautomator2` errors wrapped in `DeviceError`.
+- [x] 4.5 Job/artifact fixes: `verified` and `verifiedDynamically` come from the compiled skill's verification result; each job stores an immutable `skills/<id>/SKILL.md` snapshot packaged into its artifact zip; cancel and crash publish terminal `failed` events; event stream rechecks terminal state after keep-alive timeout; verify route maps `DeviceError` to 503.
+
+### Architectural Integration Diagram — Section 4
+
+```mermaid
+flowchart TB
+classDef existing fill:#1e293b,stroke:#64748b,color:#f8fafc,stroke-width:1px;
+classDef fixed fill:#065f46,stroke:#10b981,color:#ecfdf5,stroke-width:2px;
+classDef deploy fill:#7c2d12,stroke:#f97316,color:#fff7ed,stroke-width:2px;
+subgraph Existing_apk2skill ["Existing apk2skill Modules Extended"]
+  RES["selector_resolver.py role-aware resolve"];
+  EXT["extractor.py clipboard sentinel"];
+  CTRL["controller.py readiness and foreground"];
+  REST["rest_api.py SSE and usage"];
+  COMP["skill_compiler.py states and verification"];
+  PROBE["ui_prober.py probes 1 to 6"];
+  JOBS["jobs.py and orchestrator.py snapshots"];
+  SCHEMA["skill_spec.py and ui_taxonomy.py validation"];
+end
+subgraph Fixed_Behavior ["Review Fixes"]
+  LAST["Latest response last match"];
+  SSE["Final text emitted before DONE"];
+  CLIP["Clipboard failure fallback"];
+  AUTH["Auth recheck after launch"];
+  VERIFY["Dynamic verification flags"];
+  SNAP["Immutable job skill snapshot"];
+  EVENTS["Terminal job events"];
+  REG["Registry auto refresh"];
+end
+subgraph Deployment ["Deployment"]
+  DOCKER["Dockerfile adb and uichat extras"];
+  VOL["Compose skills named volume"];
+  HEALTH["Runtime health endpoint"];
+end
+RES -->|"fixes"| LAST;
+EXT -->|"fixes"| CLIP;
+CTRL -->|"fixes"| AUTH;
+REST -->|"fixes"| SSE;
+COMP -->|"fixes"| VERIFY;
+PROBE -->|"feeds"| COMP;
+JOBS -->|"fixes"| SNAP;
+JOBS -->|"fixes"| EVENTS;
+SCHEMA -->|"validates"| COMP;
+DOCKER -->|"enables"| VOL;
+VOL -->|"serves"| HEALTH;
+class RES,EXT,CTRL,REST,COMP,PROBE,JOBS,SCHEMA existing;
+class LAST,SSE,CLIP,AUTH,VERIFY,SNAP,EVENTS,REG fixed;
+class DOCKER,VOL,HEALTH deploy;
+```
+
+### Section 4 Review Summary
+
+- **Existing Code Reused (95% Rule):** all fixes extend the modules introduced in Section 3; no new runtime or compiler modules were added.
+- **Verification:** `python -m ruff check .` → All checks passed; `python -m pytest tests/ -q` in a clean Python 3.11 venv → 473 passed (49 new tests covering every finding); `docker-compose.yml` YAML validated (`gateway`, `emulator`, `runtime`; volumes `data`, `output`, `skills`).
+- **Open items:** `apk-skill-project` changes remain uncommitted pending approval; follow-up PR on `capy/apk2skill-review-fixes` pending.

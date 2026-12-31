@@ -41,7 +41,7 @@ class StateMachine:
                 role_selectors = self.skill.selectors.get(role)
                 cache[role] = (
                     role_selectors is not None
-                    and self.resolver.resolve(snapshot, role_selectors) is not None
+                    and self.resolver.resolve(snapshot, role_selectors, role=role) is not None
                 )
             return cache[role]
 
@@ -89,7 +89,7 @@ class StateMachine:
         if rule.input_non_empty is not None:
             role_selectors = self.skill.selectors.get(ElementRole.INPUT_PROMPT)
             resolved = (
-                self.resolver.resolve(snapshot, role_selectors)
+                self.resolver.resolve(snapshot, role_selectors, role=ElementRole.INPUT_PROMPT)
                 if role_selectors is not None
                 else None
             )

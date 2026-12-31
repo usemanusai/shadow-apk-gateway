@@ -567,6 +567,25 @@ async def get_job_events(job_id: str):
                 try:
                     payload = await asyncio.wait_for(queue.get(), timeout=15.0)
                 except TimeoutError:
+                    current = _job_manager.get(job_id)
+                    if current is not None and current.stage in (
+                        PipelineStage.COMPLETE,
+                        PipelineStage.FAILED,
+                    ):
+                        payload = {
+                            "event": "complete"
+                            if current.stage == PipelineStage.COMPLETE
+                            else "failed",
+                            "job_id": current.job_id,
+                            "stage": current.stage.value,
+                            "progress": current.progress,
+                            "error": current.error,
+                            "skill_id": current.skill_id,
+                            "skill_path": current.skill_path,
+                        }
+                        yield f"data: {json.dumps(payload)}\n\n"
+                        yield "event: done\ndata: {}\n\n"
+                        return
                     yield ": keep-alive\n\n"
                     continue
                 yield f"data: {json.dumps(payload)}\n\n"
@@ -671,13 +690,13 @@ async def verify_skill_route(skill_id: str, body: VerifySkillRequest):
     spec = _skill_registry.get(skill_id)
     if spec is None:
         raise HTTPException(404, f"Skill {skill_id} not found")
-    device = None
-    if not body.static_only:
-        try:
+    try:
+        device = None
+        if not body.static_only:
             device = create_device(body.device_serial)
-        except DeviceError as exc:
-            raise HTTPException(503, str(exc)) from exc
-    report = verify_skill(spec, device, static_only=body.static_only or device is None)
+        report = verify_skill(spec, device, static_only=body.static_only or device is None)
+    except DeviceError as exc:
+        raise HTTPException(503, str(exc)) from exc
     return report.to_dict()
 
 

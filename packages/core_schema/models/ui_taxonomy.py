@@ -7,9 +7,10 @@ runtime controller.
 
 from __future__ import annotations
 
+import math
 from enum import StrEnum
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class ElementRole(StrEnum):
@@ -85,6 +86,19 @@ class SelectorCandidate(BaseModel):
         description="Regex, xpath, resource id, or [x_center, y_center] in 0..1"
     )
     confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+
+    @model_validator(mode="after")
+    def _validate_value(self) -> SelectorCandidate:
+        if self.type == SelectorType.NORMALIZED_BOUNDS:
+            if not isinstance(self.value, list) or len(self.value) != 2:
+                raise ValueError("normalized_bounds selector requires [x, y] coordinates")
+            if not all(math.isfinite(v) and 0.0 <= v <= 1.0 for v in self.value):
+                raise ValueError(
+                    "normalized_bounds coordinates must be finite and within 0..1"
+                )
+        elif not isinstance(self.value, str):
+            raise ValueError(f"{self.type.value} selector requires a string value")
+        return self
 
 
 class ResponseExtractionConfig(BaseModel):

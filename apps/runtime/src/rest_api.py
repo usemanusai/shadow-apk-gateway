@@ -119,7 +119,26 @@ def build_router(registry: SkillRegistry, pool: DevicePool | None = None) -> API
         except DeviceError as exc:
             raise HTTPException(503, {"code": "device_unavailable", "message": str(exc)}) from exc
 
-        return _completion_payload(body.model, result)
+        finish_reason = result.get("finish_reason", "stop")
+        if finish_reason == "timeout":
+            raise HTTPException(
+                504,
+                {
+                    "code": "timeout",
+                    "message": "Timed out waiting for the app response",
+                    "partial_response": result.get("response", ""),
+                },
+            )
+        if finish_reason == "error":
+            raise HTTPException(
+                502,
+                {
+                    "code": "runtime_error",
+                    "message": "The app reported an error while generating the response",
+                    "partial_response": result.get("response", ""),
+                },
+            )
+        return _completion_payload(body.model, result, prompt)
 
     @router.post("/apps/{skill_id}/new_chat")
     async def new_chat(skill_id: str, request: Request):
@@ -179,6 +198,11 @@ def create_app(
         allow_headers=["*"],
     )
     app.include_router(build_router(skill_registry, pool), prefix="/v1")
+
+    @app.get("/health")
+    async def health():
+        return {"status": "ok"}
+
     return app
 
 
@@ -206,9 +230,18 @@ def _extract_prompt(messages: list[ChatMessage]) -> str:
     return ""
 
 
-def _completion_payload(model: str, result: dict) -> dict:
+_OPENAI_FINISH_REASONS = frozenset(
+    {"stop", "length", "tool_calls", "content_filter", "function_call"}
+)
+
+
+def _completion_payload(model: str, result: dict, prompt: str = "") -> dict:
     response = result.get("response", "")
-    prompt_tokens = max(1, len(response) // 4)
+    prompt_tokens = max(1, len(prompt) // 4)
+    completion_tokens = max(1, len(response) // 4)
+    finish_reason = result.get("finish_reason", "stop")
+    if finish_reason not in _OPENAI_FINISH_REASONS:
+        finish_reason = "stop"
     return {
         "id": f"chatcmpl-{uuid.uuid4().hex}",
         "object": "chat.completion",
@@ -218,13 +251,13 @@ def _completion_payload(model: str, result: dict) -> dict:
             {
                 "index": 0,
                 "message": {"role": "assistant", "content": response},
-                "finish_reason": result.get("finish_reason", "stop"),
+                "finish_reason": finish_reason,
             }
         ],
         "usage": {
             "prompt_tokens": prompt_tokens,
-            "completion_tokens": prompt_tokens,
-            "total_tokens": prompt_tokens * 2,
+            "completion_tokens": completion_tokens,
+            "total_tokens": prompt_tokens + completion_tokens,
         },
         "x_apk2skill": {
             "duration_ms": result.get("duration_ms", 0),
@@ -244,6 +277,24 @@ async def _stream_completion(
 ) -> AsyncIterator[str]:
     chunk_id = f"chatcmpl-{uuid.uuid4().hex}"
     created = int(time.time())
+    sent = ""
+
+    def chunk(delta: dict, finish_reason: str | None = None) -> str:
+        payload = {
+            "id": chunk_id,
+            "object": "chat.completion.chunk",
+            "created": created,
+            "model": model,
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": delta,
+                    "finish_reason": finish_reason,
+                }
+            ],
+        }
+        return f"data: {json.dumps(payload)}\n\n"
+
     try:
         async for event in ctrl.send_prompt_stream(
             prompt,
@@ -252,35 +303,36 @@ async def _stream_completion(
             timeout_sec=timeout_sec,
         ):
             if event.get("type") == "delta":
-                chunk = {
-                    "id": chunk_id,
-                    "object": "chat.completion.chunk",
-                    "created": created,
-                    "model": model,
-                    "choices": [
-                        {
-                            "index": 0,
-                            "delta": {"content": event.get("delta", "")},
-                            "finish_reason": None,
-                        }
-                    ],
-                }
-                yield f"data: {json.dumps(chunk)}\n\n"
+                delta = event.get("delta", "")
+                if delta:
+                    sent += delta
+                    yield chunk({"content": delta})
             elif event.get("type") == "complete":
-                final = {
-                    "id": chunk_id,
-                    "object": "chat.completion.chunk",
-                    "created": created,
-                    "model": model,
-                    "choices": [
-                        {
-                            "index": 0,
-                            "delta": {},
-                            "finish_reason": event.get("finish_reason", "stop"),
+                finish_reason = event.get("finish_reason", "stop")
+                if finish_reason in ("timeout", "error"):
+                    error = {
+                        "error": {
+                            "message": f"Generation {finish_reason}",
+                            "type": "timeout" if finish_reason == "timeout" else "runtime_error",
+                            "code": finish_reason,
                         }
-                    ],
-                }
-                yield f"data: {json.dumps(final)}\n\n"
+                    }
+                    yield f"data: {json.dumps(error)}\n\n"
+                    yield "data: [DONE]\n\n"
+                    return
+                response = event.get("response") or ""
+                missing = ""
+                if response and not sent:
+                    missing = response
+                elif response.startswith(sent):
+                    missing = response[len(sent) :]
+                if missing:
+                    sent += missing
+                    yield chunk({"content": missing})
+                final_reason = (
+                    finish_reason if finish_reason in _OPENAI_FINISH_REASONS else "stop"
+                )
+                yield chunk({}, final_reason)
                 yield "data: [DONE]\n\n"
                 return
     except (SkillRuntimeError, DeviceError) as exc:

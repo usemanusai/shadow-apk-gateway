@@ -97,7 +97,6 @@ class AdbDevice:
         self.serial = serial
         self.adb_path = adb_path or resolve_adb_path()
         self._screen_size: tuple[int, int] | None = None
-        self._local_clipboard = ""
 
     def _run(self, args: list[str], timeout: int = 30, *, binary: bool = False) -> bytes | str:
         cmd = [self.adb_path, "-s", self.serial, *args]
@@ -141,18 +140,13 @@ class AdbDevice:
         self._run(["shell", "input", "text", escaped])
 
     def set_clipboard(self, text: str) -> None:
-        self._local_clipboard = text
-        try:
-            self._run(["shell", "cmd", "clipboard", "set-text", text])
-        except DeviceError:
-            return
+        self._run(["shell", "cmd", "clipboard", "set-text", text])
 
     def get_clipboard(self) -> str:
         try:
-            value = str(self._run(["shell", "cmd", "clipboard", "get-text"])).strip()
+            return str(self._run(["shell", "cmd", "clipboard", "get-text"])).strip()
         except DeviceError:
-            return self._local_clipboard
-        return value or self._local_clipboard
+            return ""
 
     def press(self, key: str) -> None:
         self._run(["shell", "input", "keyevent", key])
@@ -187,7 +181,9 @@ class AdbDevice:
             output = str(self._run(["shell", "wm", "size"], timeout=10))
         except DeviceError:
             return (1080, 2400)
-        match = re.search(r"(?:Override|Physical) size:\s*(\d+)x(\d+)", output)
+        override = re.search(r"Override size:\s*(\d+)x(\d+)", output)
+        physical = re.search(r"Physical size:\s*(\d+)x(\d+)", output)
+        match = override or physical
         if match:
             self._screen_size = (int(match.group(1)), int(match.group(2)))
         else:
@@ -210,40 +206,51 @@ class Uiautomator2Device:
     """UIDevice backed by the optional ``uiautomator2`` package."""
 
     def __init__(self, serial: str):
-        import uiautomator2 as u2
+        try:
+            import uiautomator2 as u2
 
+            self._d = u2.connect(serial)
+        except Exception as exc:
+            raise DeviceError(f"uiautomator2 connection failed: {exc}") from exc
         self.serial = serial
-        self._d = u2.connect(serial)
+
+    def _call(self, fn, *args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except DeviceError:
+            raise
+        except Exception as exc:
+            raise DeviceError(f"uiautomator2 operation failed: {exc}") from exc
 
     def dump_hierarchy(self) -> str:
-        return str(self._d.dump_hierarchy())
+        return str(self._call(self._d.dump_hierarchy))
 
     def screenshot(self, path: str) -> str:
         target = Path(path)
         target.parent.mkdir(parents=True, exist_ok=True)
-        self._d.screenshot(str(target))
+        self._call(self._d.screenshot, str(target))
         return str(target)
 
     def tap(self, x: int, y: int) -> None:
-        self._d.click(int(x), int(y))
+        self._call(self._d.click, int(x), int(y))
 
     def swipe(self, x1: int, y1: int, x2: int, y2: int, duration_ms: int = 300) -> None:
-        self._d.swipe(int(x1), int(y1), int(x2), int(y2), duration_ms / 1000.0)
+        self._call(self._d.swipe, int(x1), int(y1), int(x2), int(y2), duration_ms / 1000.0)
 
     def input_text(self, text: str) -> None:
-        self._d.send_keys(text)
+        self._call(self._d.send_keys, text)
 
     def set_clipboard(self, text: str) -> None:
-        self._d.set_clipboard(text)
+        self._call(self._d.set_clipboard, text)
 
     def get_clipboard(self) -> str:
-        return str(self._d.clipboard or "")
+        return str(self._call(lambda: self._d.clipboard) or "")
 
     def press(self, key: str) -> None:
-        self._d.press(key)
+        self._call(self._d.press, key)
 
     def start_app(self, package: str, activity: str | None = None) -> None:
-        self._d.app_start(package, activity)
+        self._call(self._d.app_start, package, activity)
 
     def current_activity(self) -> str | None:
         try:
@@ -255,15 +262,15 @@ class Uiautomator2Device:
         return None
 
     def screen_size(self) -> tuple[int, int]:
-        width, height = self._d.window_size()
+        width, height = self._call(self._d.window_size)
         return (int(width), int(height))
 
     def install_apks(self, paths: list[str]) -> None:
         for path in paths:
-            self._d.app_install(path)
+            self._call(self._d.app_install, path)
 
     def push_file(self, local_path: str, remote_path: str) -> None:
-        self._d.push(local_path, remote_path)
+        self._call(self._d.push, local_path, remote_path)
 
 
 class FakeDevice:

@@ -72,3 +72,33 @@ def test_scrollable_ancestor():
     ancestor = scrollable_ancestor(response, nodes)
     assert ancestor is not None
     assert ancestor.resource_id == "com.example.chat:id/message_list"
+
+
+def _row_xml(rows: list[str]) -> str:
+    body = "".join(
+        f'<node index="{i}" text="{text}" resource-id="com.example.chat:id/message" '
+        f'class="android.widget.TextView" clickable="false" enabled="true" '
+        f'bounds="[0,{100 + i * 100}][1080,{180 + i * 100}]" />'
+        for i, text in enumerate(rows)
+    )
+    return (
+        '<hierarchy rotation="0">'
+        '<node index="0" text="" resource-id="com.example.chat:id/message_list" '
+        'class="androidx.recyclerview.widget.RecyclerView" scrollable="true" '
+        'bounds="[0,0][1080,2000]">'
+        f"{body}</node></hierarchy>"
+    )
+
+
+def test_diff_preserves_repeated_resource_ids():
+    before = parse_hierarchy(_row_xml(["Old answer", "Second answer"]), 1080, 2400)
+    after = parse_hierarchy(_row_xml(["New answer", "Second answer"]), 1080, 2400)
+    diff = diff_snapshots(before, after)
+    assert any(old == "Old answer" and new == "New answer" for _, old, new in diff.text_mutations)
+
+    appended = parse_hierarchy(
+        _row_xml(["New answer", "Second answer", "Third answer"]), 1080, 2400
+    )
+    diff_append = diff_snapshots(after, appended)
+    assert any(node.text == "Third answer" for node in diff_append.appeared)
+    assert diff_append.disappeared == []
