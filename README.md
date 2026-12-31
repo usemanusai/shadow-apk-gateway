@@ -712,6 +712,44 @@ pnpm services
 | <code>DEVICE_SERVICE_URL</code> / <code>DAMRU_SERVICE_URL</code> | Mini-service REST endpoints (defaults <code>http://127.0.0.1:17313</code> / <code>:17311</code>). |
 | <code>NEXT_PUBLIC_PIPELINE_SOCKET_URL</code> / <code>NEXT_PUBLIC_DAMRU_SOCKET_URL</code> | Browser socket.io endpoints (defaults use the Caddy <code>XTransformPort</code> proxy). |
 
+### Admin login & mandatory Google 2FA
+
+The console is admin-only and uses the ARTEX-RAVERSE login portal contract (username + password + JWT session + route guard) with a mandatory RFC 6238 Google Authenticator second factor:
+
+- **Login page** — `web/src/app/login/page.tsx` is a split-screen portal (branding panel + credential form) that requires the 6-digit TOTP code on every sign-in. First-run setup shows the Google Authenticator QR code, secret, and password enrollment form.
+- **Gateway auth** — `apps/gateway/src/console/auth.py` implements bcrypt password hashing (legacy SHA-256 Aether hashes are accepted and upgraded on rotation), TOTP verification with a ±1 step window and replay protection persisted in SQLite, HS256 JWT sessions with issuer/expiry/jti, per-IP and per-username login rate limiting, and session revocation on logout/password change/2FA rotation.
+- **Session transport** — the gateway sets an HttpOnly, SameSite=Lax, Secure-when-HTTPS `shadow_session` cookie and also returns a Bearer token for CLI/API clients. `GET /api/auth/session` reports the active session; `POST /api/auth/logout` revokes it.
+- **Route guard** — `web/src/proxy.ts` verifies the session against the gateway for pages and `/api/*` (except `/api/auth/*` and the BYOK `/v1/*` surface). Unauthenticated pages redirect to `/login?next=…`; unauthenticated API calls return `401`.
+- **Session menu** — the console header exposes change password, 2FA enrollment, 2FA rotation, and sign out.
+- **Reusing Aether credentials** — point `GATEWAY_AUTH_CONFIG` at an existing Aether `admin_totp.json` (keys `admin_password_hash` + `secret`) to use the same Google Authenticator entry; copy it to a separate file so password changes do not break the Aether portal.
+
+Auth API endpoints:
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/api/auth/status` | Public auth status (initialized, auth_required, issuer, setup_required) |
+| `POST` | `/api/auth/login` | Username + password + TOTP code → session cookie + Bearer token |
+| `POST` | `/api/auth/logout` | Revoke the current session and clear the cookie |
+| `GET` | `/api/auth/session` | Current session state |
+| `POST` | `/api/auth/setup/begin` | First-run setup with the setup token → TOTP secret + QR |
+| `POST` | `/api/auth/setup/complete` | Set the admin password and enable 2FA |
+| `POST` | `/api/auth/change-password` | Change password (requires current password + TOTP; revokes sessions) |
+| `GET` | `/api/auth/2fa/setup` | Show the current TOTP enrollment (authenticated) |
+| `POST` | `/api/auth/2fa/rotate` | Start 2FA rotation (requires current TOTP) |
+| `POST` | `/api/auth/2fa/rotate/complete` | Confirm the new TOTP secret (revokes sessions) |
+
+### Aether AI Phone clone & ShadowOS ROM
+
+Dynamic UI probing runs against a real ADB device. The deployment includes a clone of the cloud Aether AI Phone:
+
+- **Container** — `shadow-aether-phone` runs `aether-phone:golden` with the cloned data directory `/opt/shadow-aether-phone-data`, privileged binder/KVM access, and ADB published on `127.0.0.1:17356` (model `V2247`, Android 13).
+- **ROM** — `ShadowOS-ROM-v1.zip` and `shadow-os-v1-prod.json` are built from the AetherOS v4 Magisk-module overlay with rebranded `shadow-*` modules, service scripts, and documentation.
+- **Gateway wiring** — `GATEWAY_RUNTIME_DEVICE=127.0.0.1:17356` and `GATEWAY_ADB_PATH=/usr/bin/adb`. `resolve_adb_path()` checks `GATEWAY_ADB_PATH`/`ADB_PATH`, `ANDROID_HOME`/`ANDROID_SDK_ROOT`, `PATH`, and common Windows/Linux SDK locations, so dynamic UI probing no longer fails with “adb not found”.
+
+### Public deployment
+
+`https://shadow-apk-gateway.zero-api.dev` is served by the Cloudflare tunnel → Caddy on `127.0.0.1:17381` → Next.js console on `127.0.0.1:17321` → Python gateway on `127.0.0.1:18473`. Caddy also routes the `XTransformPort` socket.io endpoints (`17303`, `17310`, `17312`) and sets `X-Forwarded-Proto: https` so the session cookie is Secure. The deployment uses dedicated systemd units (`shadow-apk-gateway.service`, `shadow-apk-gateway-console.service`, `shadow-apk-gateway-pipeline.service`, `shadow-apk-gateway-damru.service`, `shadow-apk-gateway-device.service`, `shadow-apk-gateway-caddy.service`).
+
 ### Pipeline & Runtime Skills
 
 The Pipeline view is wired to the real apk2skill pipeline in the Python gateway — no mock jobs or fake progress:

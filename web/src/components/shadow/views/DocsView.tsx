@@ -41,7 +41,7 @@ const MCP_SETUP = `{
 // Streamable HTTP transport:
 // apk2skill serve-mcp --skills-dir ./skills --transport http --port 17382`;
 
-const STATIC_CLI = `# Static-only analysis (no emulator required)
+const AUTH_CURL = `# Public auth status (no session required)\ncurl https://shadow-apk-gateway.zero-api.dev/api/auth/status\n\n# Sign in with password + Google Authenticator code\ncurl -c cookies.txt -X POST https://shadow-apk-gateway.zero-api.dev/api/auth/login \\\n  -H "content-type: application/json" \\\n  -d '{"username":"admin","password":"…","totp_code":"123456"}'\n\n# Authenticated console API call (cookie or Bearer token)\ncurl -b cookies.txt https://shadow-apk-gateway.zero-api.dev/api/stats\ncurl -H "Authorization: Bearer <token>" https://shadow-apk-gateway.zero-api.dev/api/stats\n\n# Sign out (revokes the session server-side)\ncurl -b cookies.txt -X POST https://shadow-apk-gateway.zero-api.dev/api/auth/logout`;\n\nconst STATIC_CLI = `# Static-only analysis (no emulator required)
 python -m apps.extractor.src.cli analyze --apk ./my-app.apk --out ./output
 
 # → output/ingest_manifest.json   (APK metadata)
@@ -118,6 +118,37 @@ export function DocsView() {
         </p>
       </section>
 
+      {/* Admin auth + 2FA */}
+      <section className="rounded-xl border bg-card/60 p-5">
+        <h2 className="mb-4 flex items-center gap-2 text-sm font-semibold"><ShieldCheck className="h-4 w-4 text-emerald-400" /> Admin login &amp; mandatory Google 2FA</h2>
+        <div className="grid gap-2 md:grid-cols-3">
+          <LayerCard n="Login" title="ARTEX-style portal" body="Split-screen /login page with username, password and a mandatory 6-digit Google Authenticator code on every sign-in." highlight />
+          <LayerCard n="Session" title="HttpOnly JWT cookie" body="HS256 JWT with issuer, expiry and jti backed by SQLite; HttpOnly SameSite=Lax Secure cookie plus Bearer token for CLI clients." highlight />
+          <LayerCard n="Guard" title="Route + API protection" body="Next.js proxy verifies the session with the gateway for pages and /api/*; unauthenticated pages redirect to /login, API calls return 401." />
+        </div>
+        <div className="mt-4 grid gap-4 lg:grid-cols-2">
+          <div>
+            <h3 className="mb-2 font-mono text-[10px] uppercase tracking-widest text-muted-foreground">Auth API flow</h3>
+            <CodeBlock code={AUTH_CURL} maxHeight="18rem" label="bash" />
+          </div>
+          <div className="space-y-3 text-xs leading-relaxed text-muted-foreground">
+            <p>
+              The gateway enforces the login when <code className="font-mono text-emerald-300">GATEWAY_AUTH_REQUIRED=true</code>. Passwords use bcrypt;
+              legacy SHA-256 Aether hashes are accepted and upgraded on rotation. TOTP verification allows a ±1 step clock window and rejects replayed codes.
+              Login attempts are rate-limited per IP and per username.
+            </p>
+            <p>
+              First-run setup uses <code className="font-mono text-emerald-300">GATEWAY_SETUP_TOKEN</code> (or <code className="font-mono text-emerald-300">data/setup_token.txt</code>)
+              to enroll Google Authenticator and set the admin password. The header session menu exposes change password, 2FA enrollment, 2FA rotation and sign out.
+            </p>
+            <p>
+              To reuse the Aether AI Phone admin entry, point <code className="font-mono text-emerald-300">GATEWAY_AUTH_CONFIG</code> at a copy of its
+              <code className="font-mono text-emerald-300">admin_totp.json</code>; the same Google Authenticator code works on both portals.
+            </p>
+          </div>
+        </div>
+      </section>
+
       {/* Quickstart + static CLI */}
       <section className="grid gap-4 lg:grid-cols-2">
         <div>
@@ -191,6 +222,22 @@ export function DocsView() {
             During dynamic analysis, traffic is captured as HAR 1.2. Replay re-executes the exact same requests later to verify the API still behaves
             identically; the differ compares status codes, Jaccard-similarity of JSON keys, and flags schema regressions — automated API regression
             testing derived from observed app behavior.
+          </Faq>
+          <Faq q="How is the console protected?">
+            The console is admin-only. The gateway enforces an ARTEX-style login portal with a mandatory Google Authenticator TOTP second factor,
+            bcrypt password hashing, replay-protected TOTP, HS256 JWT sessions stored in SQLite, per-IP/per-username login rate limiting, and session
+            revocation on logout, password change and 2FA rotation. The Next.js route guard verifies the session with the gateway for pages and
+            <code className="font-mono text-emerald-300">/api/*</code>; unauthenticated pages redirect to <code className="font-mono text-emerald-300">/login</code>
+            and unauthenticated API calls return <code className="font-mono text-red-300">401</code>. The BYOK <code className="font-mono text-emerald-300">/v1/*</code>
+            surface keeps its own issued-key authentication.
+          </Faq>
+          <Faq q="How does dynamic UI probing find adb and the Aether clone?">
+            <code className="font-mono text-emerald-300">resolve_adb_path()</code> checks <code className="font-mono text-emerald-300">GATEWAY_ADB_PATH</code>/
+            <code className="font-mono text-emerald-300">ADB_PATH</code>, <code className="font-mono text-emerald-300">ANDROID_HOME</code>/
+            <code className="font-mono text-emerald-300">ANDROID_SDK_ROOT</code>, <code className="font-mono text-emerald-300">PATH</code>, and common Windows/Linux SDK
+            locations. The deployment runs a cloned Aether AI Phone container (<code className="font-mono text-emerald-300">shadow-aether-phone</code>) on ADB
+            <code className="font-mono text-emerald-300">127.0.0.1:17356</code> with the rebranded ShadowOS v1 ROM overlay; the gateway uses it through
+            <code className="font-mono text-emerald-300">GATEWAY_RUNTIME_DEVICE=127.0.0.1:17356</code>.
           </Faq>
           <Faq q="How are API keys scoped and enforced?">
             Issued keys carry four scopes — <code className="font-mono text-emerald-300">read</code>,{" "}

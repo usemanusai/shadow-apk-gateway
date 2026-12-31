@@ -447,3 +447,74 @@ class PORTS,README verified;
 - **Existing Code Reused (95% Rule):** the console pipeline extends the existing `PipelineJob`, `JobManager`, `SkillRegistry`, `skill_compiler`, and `apps/runtime` MCP server; the web console reuses the existing Pipeline view, socket.io stream, toaster, and command palette rather than adding parallel services.
 - **Verification:** `pytest tests/test_console_api.py -q` → 12 passed; `ruff check` on changed Python files → clean; `pnpm typecheck` → clean; `pnpm lint` → 0 errors; `pnpm build` → Next.js 16.5.3 standalone build succeeded.
 - **Open items:** live end-to-end APK smoke test on custom ports pending; `apk-skill-project` changes remain uncommitted pending approval.
+
+
+---
+
+### Section 7: Admin Login with Mandatory Google 2FA, Aether AI Phone Clone, ShadowOS ROM, and Public Deployment (Completed: 2026-12-31 12:45)
+
+- [x] 7.1 Gateway auth: added `apps/gateway/src/console/auth.py` (bcrypt + legacy SHA-256 verification, pyotp TOTP with ±1 step window and SQLite replay protection, HS256 JWT sessions with issuer/expiry/jti, per-IP/per-username login rate limiting, setup token bootstrap, password change, 2FA enrollment/rotation, session revocation) and `auth_sessions`/`auth_state` tables in `console/store.py`.
+- [x] 7.2 Console auth routes and enforcement: added `/api/auth/status`, `/login`, `/logout`, `/session`, `/setup/begin`, `/setup/complete`, `/change-password`, `/2fa/setup`, `/2fa/rotate`, `/2fa/rotate/complete` to `console/router.py`; `_authorize` now requires an admin session or valid `X-Api-Key` when `GATEWAY_AUTH_REQUIRED=true`; `main.py` instantiates `AuthManager`; added `pyotp`, `qrcode[pil]`, `PyJWT`, `bcrypt` to `pyproject.toml`.
+- [x] 7.3 Web login portal: added ARTEX-RAVERSE-style split-screen `web/src/app/login/page.tsx` with mandatory 6-digit Google Authenticator field, first-run QR enrollment, rate-limit countdown, and `web/src/lib/auth/client.ts`; added `web/src/proxy.ts` route guard that verifies the session with the gateway for pages and `/api/*` (except `/api/auth/*` and BYOK `/v1/*`); added `SessionMenu.tsx` with change password, 2FA enrollment, 2FA rotation and sign out; hardened `api/[...path]/route.ts` so the operator key is not injected for browser requests when auth is required.
+- [x] 7.4 adb resolution fix: `resolve_adb_path()` now checks `GATEWAY_ADB_PATH`/`ADB_PATH`, `ANDROID_HOME`/`ANDROID_SDK_ROOT`, `PATH`, and common Windows/Linux SDK locations; `emulator.py`, `frida_runner.py` and `orchestrator.py` reuse it; `AdbDevice` reports an actionable error; dynamic UI probing no longer fails with “adb not found”.
+- [x] 7.5 Aether clone and ROM: cloned `/opt/vcloud-phone-data` to `/opt/shadow-aether-phone-data`, started `shadow-aether-phone` from `aether-phone:golden` on ADB `127.0.0.1:17356` (vivo V2247, Android 13), built `ShadowOS-ROM-v1.zip` + `shadow-os-v1-prod.json` from the AetherOS v4 Magisk-module overlay with rebranded `shadow-*` modules, and wired `GATEWAY_RUNTIME_DEVICE=127.0.0.1:17356`.
+- [x] 7.6 Server deployment: cloned the repo to `/opt/shadow-apk-gateway/repo`, installed the Python venv and web dependencies, built the Next.js standalone console, copied the Aether admin TOTP config to `/opt/shadow-apk-gateway/data/auth.json`, and started dedicated systemd units for gateway, console, pipeline-ws, Damru, device-service and Caddy on custom ports 18473/17321/17303/17310/17311/17312/17313/17381.
+- [x] 7.7 Public exposure: added Cloudflare tunnel ingress `shadow-apk-gateway.zero-api.dev` to `http://127.0.0.1:17381` and a proxied CNAME to the tunnel; verified public `/login` 200, `/api/auth/status` 200, unauthenticated `/api/stats` 401, unauthenticated page 307 to `/login`, and wrong login 401.
+- [x] 7.8 Verification: `pytest tests/ -q` → 495 passed (including 10 new auth tests); `ruff check` clean; server `pnpm build` succeeded; end-to-end auth script on the server verified setup, login, session cookie, logout and re-login; a real `uichat` pipeline job on `127.0.0.1:17356` completed with no warnings and produced `ui_dynamic_findings.json` + `ui_snapshots/01_idle.xml`/`01_idle.png`.
+
+#### Architectural Integration Diagram — Section 7
+
+```mermaid
+flowchart TB
+classDef existing fill:#1e293b,stroke:#64748b,color:#f8fafc,stroke-width:1px;
+classDef added fill:#065f46,stroke:#10b981,color:#ecfdf5,stroke-width:2px;
+classDef verified fill:#7c2d12,stroke:#f97316,color:#fff7ed,stroke-width:2px;
+subgraph Existing_Gateway ["Existing Gateway Modules Reused"]
+  ROUTER["console/router.py API and auth enforcement"];
+  STORE["console/store.py SQLite console store"];
+  MAIN["main.py FastAPI app and ConsoleDeps"];
+  ORCH["orchestrator.py dynamic UI probing"];
+  DEVICE["ui_device.py adb device abstraction"];
+end
+subgraph Added_Auth ["Added Admin Auth and 2FA"]
+  AUTH["console/auth.py AuthManager and TOTP"];
+  ROUTES["api/auth routes status login setup 2fa"];
+  LOGIN["web login page ARTEX style portal"];
+  GUARD["web proxy.ts session route guard"];
+  MENU["SessionMenu.tsx password and 2FA controls"];
+end
+subgraph Added_Phone ["Added Aether Clone and ShadowOS ROM"]
+  CLONE["shadow-aether-phone container on 17356"];
+  ROM["ShadowOS-ROM-v1.zip and manifest"];
+  ADBFIX["resolve_adb_path env SDK PATH fallback"];
+end
+subgraph Added_Deploy ["Added Public Deployment"]
+  CADDY["Caddy 17381 reverse proxy and XTransformPort"];
+  TUNNEL["Cloudflare tunnel ingress and CNAME"];
+  UNITS["systemd units gateway console services"];
+end
+ROUTER -->|"delegates sessions and TOTP"| AUTH;
+AUTH -->|"persists sessions and replay state"| STORE;
+MAIN -->|"instantiates AuthManager"| AUTH;
+ROUTES -->|"calls AuthManager"| AUTH;
+LOGIN -->|"POST api/auth/login"| ROUTES;
+GUARD -->|"verifies shadow_session"| ROUTES;
+MENU -->|"change password and 2FA"| ROUTES;
+ORCH -->|"uses resolved adb path"| DEVICE;
+ADBFIX -->|"resolves adb binary"| DEVICE;
+CLONE -->|"ADB serial 127.0.0.1:17356"| DEVICE;
+ROM -->|"overlay for"| CLONE;
+CADDY -->|"proxies to console 17321"| LOGIN;
+TUNNEL -->|"routes hostname to"| CADDY;
+UNITS -->|"run"| MAIN;
+UNITS -->|"run"| LOGIN;
+class ROUTER,STORE,MAIN,ORCH,DEVICE existing;
+class AUTH,ROUTES,LOGIN,GUARD,MENU,CLONE,ROM,ADBFIX added;
+class CADDY,TUNNEL,UNITS verified;
+```
+
+#### Section 7 Review Summary
+
+- **Existing Code Reused (95% Rule):** extended the existing FastAPI console router/store, `ConsoleDeps` wiring, `ui_device` abstraction, orchestrator dynamic probing, Next.js console layout, API proxy, and UI component library; no parallel auth service or duplicate device layer was created.
+- **Verification:** `pytest tests/ -q` → 495 passed; `ruff check` clean; server `pnpm build` succeeded; public `https://shadow-apk-gateway.zero-api.dev` verified (login page 200, auth status 200, unauthenticated API 401, unauthenticated page redirect, wrong login 401); server E2E auth script verified setup/login/session/logout/re-login; real `uichat` job on `127.0.0.1:17356` completed with no warnings and produced dynamic UI findings and snapshots.
+- **Open items:** the production admin password/TOTP entry is the existing Aether `admin_totp.json` copied to `/opt/shadow-apk-gateway/data/auth.json`; the operator should sign in with the existing Aether credentials and rotate the password/2FA from the session menu if desired. The new branch `capy/admin-auth-aether-rom` is pushed and ready for a PR; no PR was opened automatically.
