@@ -800,7 +800,9 @@ async function executeStepBody(ctx: RunContext, step: WorkflowStep, index: numbe
 // ── Device-plane steps ───────────────────────────────────────────────────────
 
 async function execOpenApp(ctx: RunContext, step: WorkflowStep, logger: StepLogger): Promise<StepDirective> {
-  const pkg = String(ctx.params[String(step.config.appParam ?? "appPackage")] ?? step.config.appParam ?? "com.example.app");
+  const paramName = String(step.config.appParam ?? "appPackage");
+  const pkg = String(ctx.params[paramName] ?? "").trim();
+  if (!pkg) throw new Error(`open_app requires the "${paramName}" parameter`);
   const readyProbe = String(step.config.readyProbe ?? "home");
   await ctx.device.openApp(pkg, readyProbe, (l, m) => (l === "human" ? logger.human(m) : logger.device(m)), ctx.signal);
   ctx.vars["app"] = { package: pkg, screen: readyProbe };
