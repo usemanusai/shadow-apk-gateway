@@ -110,7 +110,7 @@ def analyze(
     click.echo("\n📌 Next steps:")
     click.echo("  • Load results into the gateway:")
     click.echo(f"      export GATEWAY_CATALOGS_DIR={out}")
-    click.echo("      uvicorn apps.gateway.src.main:app --host 0.0.0.0 --port 8080")
+    click.echo("      uvicorn apps.gateway.src.main:app --host 0.0.0.0 --port 18473")
     click.echo("  • Review findings with the Review CLI:")
     click.echo(f"      python -m apps.gateway.src.review_cli list-actions {findings_out}")
 

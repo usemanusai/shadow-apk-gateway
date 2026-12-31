@@ -14,23 +14,23 @@ pip install -e ".[dev]"
 
 ```bash
 export GATEWAY_CATALOGS_DIR=examples/quickstart
-uvicorn apps.gateway.src.main:app --host 0.0.0.0 --port 8080
+uvicorn apps.gateway.src.main:app --host 0.0.0.0 --port 18473
 ```
 
 ## 3. Verify
 
 ```bash
 # Health check
-curl http://localhost:8080/health
+curl http://localhost:18473/health
 
 # List loaded apps
-curl http://localhost:8080/apps
+curl http://localhost:18473/apps
 
 # List actions for the demo app
-curl http://localhost:8080/apps/quickstart-demo/actions
+curl http://localhost:18473/apps/quickstart-demo/actions
 
 # View the OpenAPI 3.1 spec
-curl http://localhost:8080/apps/quickstart-demo/spec.json | jq .
+curl http://localhost:18473/apps/quickstart-demo/spec.json | jq .
 ```
 
 ## 4. Execute an action
@@ -38,7 +38,7 @@ curl http://localhost:8080/apps/quickstart-demo/spec.json | jq .
 Call the approved `GET /api/v1/users/{user_id}` action through the gateway:
 
 ```bash
-curl -X POST http://localhost:8080/apps/quickstart-demo/actions/qs-action-get-users/execute \
+curl -X POST http://localhost:18473/apps/quickstart-demo/actions/qs-action-get-users/execute \
   -H "Content-Type: application/json" \
   -d '{
     "params": {

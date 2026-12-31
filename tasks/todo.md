@@ -292,3 +292,158 @@ class DOCKER,VOL,HEALTH deploy;
 - **Existing Code Reused (95% Rule):** all fixes extend the modules introduced in Section 3; no new runtime or compiler modules were added.
 - **Verification:** `python -m ruff check .` → All checks passed; `python -m pytest tests/ -q` in a clean Python 3.11 venv → 473 passed (49 new tests covering every finding); `docker-compose.yml` YAML validated (`gateway`, `emulator`, `runtime`; volumes `data`, `output`, `skills`).
 - **Open items:** `apk-skill-project` changes remain uncommitted pending approval; follow-up PR on `capy/apk2skill-review-fixes` pending.
+
+---
+
+### Section 5: Web Console Merge, Console API, AI Gateway, Real Device Plane, and Docker (Completed: 2026-12-31 07:55)
+
+- [x] 5.1 Console API: added `apps/gateway/src/console/` (`store.py`, `signals.py`, `diff.py`, `dto.py`, `keys.py`, `router.py`) backed by SQLite at `GATEWAY_DATA_DIR/console.db`; wired into `main.py` and exempted `/api/` from the gateway auth middleware so the console enforces its own scope model. Added `tests/test_console_api.py` (9 tests).
+- [x] 5.2 Next.js 16 console merged into `web/`: 13 views, Prisma schema trimmed to workflow templates/runs + pilot chat, proxied API route directories removed, runtime catch-all proxy `src/app/api/[...path]/route.ts` forwards `/api/*` to `GATEWAY_URL`, and `next.config.ts` reduced to standalone output.
+- [x] 5.3 AI gateway: OpenProxy OpenAI-compatible upstream (`src/lib/ai/upstream.ts`), live `/models` catalog with 60s cache and `auto` router fallback (`src/lib/ai/models.ts`), key verification and usage metering through the Python gateway (`src/lib/ai/auth.ts`), compiled apk2skill skills exposed on `/v1/models` and routed to the Python runtime (`src/lib/ai/skills.ts`), and OpenProxy multimodal vision for the AI pilot (`src/lib/ai/vision.ts`).
+- [x] 5.4 Real device plane: `src/lib/templates/device.ts` now drives the real Android device through `PhoneRuntime` and `deviceBridge` (launch, foreground wait, taps, keystrokes, file push, send, screenshot, login, guarded shell, UI-dump probes); no simulated world state. `device-service` gained `/push` and env-parameterized paths/ports; `damru-service` is live-only and refuses sessions when offline; `pipeline-ws` endpoint/port are env-configurable.
+- [x] 5.5 Build and verification: `pnpm install` (pnpm 12 with `allowBuilds`), `pnpm typecheck` (Next app + Bun mini-services), `pnpm lint` (0 errors), `pnpm build` (Next 16.5.3 standalone + postbuild), Python `pytest` 482 passed, `ruff check` clean. Live smoke tests against the running gateway + standalone console verified key creation, live `/v1/models`, non-streaming and streaming chat completions, usage metering, and console endpoints (`/api/stats`, `/api/apps`, `/api/actions`, `/api/review`, `/api/audit`, `/api/analytics`, `/api/diff/matrix`, `/api/jobs`, `/api/damru/*`, `/api/templates`, `/api/runs`, `/api/agent/chat`, `/api/device`).
+- [x] 5.6 Docker and docs: added `web/Dockerfile`, `web/Dockerfile.services`, `web/.dockerignore`, root `.dockerignore`, compose services `web`, `web-migrate`, `mini-services`, and static override profiles; updated `README.md` with the Web Console architecture, environment table, run instructions, verification commands, and Docker usage.
+
+#### Architectural Integration Diagram — Section 5
+
+```mermaid
+flowchart TB
+classDef existing fill:#1e293b,stroke:#64748b,color:#f8fafc,stroke-width:1px;
+classDef added fill:#065f46,stroke:#10b981,color:#ecfdf5,stroke-width:2px;
+classDef verified fill:#7c2d12,stroke:#f97316,color:#fff7ed,stroke-width:2px;
+classDef deploy fill:#1e1b4b,stroke:#6366f1,color:#e0e7ff,stroke-width:2px;
+subgraph Existing_Gateway ["Existing Python Gateway Modules Reused"]
+  MAIN["apps/gateway/src/main.py FastAPI app"];
+  EXEC["executor.py and session.py"];
+  JOBS["jobs.py job manager"];
+  AUTH["auth.py API key middleware"];
+  CAT["catalog loader and examples/quickstart"];
+end
+subgraph Added_Console_API ["Added Console API in apps/gateway/src/console"]
+  STORE["store.py SQLite console store"];
+  ROUTER["router.py /api/* endpoints"];
+  KEYS["keys.py scopes rate limit metering"];
+  DTO["dto.py and signals.py and diff.py"];
+end
+subgraph Added_Web_Console ["Added Next.js Console in web/"]
+  UI["13 views and phone chat UI"];
+  PROXY["api catch-all runtime proxy"];
+  PRISMA["Prisma templates runs and pilot chat"];
+  AIGW["/v1 AI gateway with OpenProxy and skills"];
+  DEVICE["real device plane and device-service"];
+  DAMRU["live-only damru-service and pipeline-ws"];
+end
+subgraph Deployment ["Docker and Docs"]
+  WEBDOCKER["web/Dockerfile standalone"];
+  SERVICES["web/Dockerfile.services Bun"];
+  COMPOSE["docker-compose web and web-migrate and mini-services"];
+  README["README Web Console section"];
+end
+MAIN -->|"mounts"| ROUTER;
+ROUTER -->|"persists"| STORE;
+ROUTER -->|"authorizes"| KEYS;
+ROUTER -->|"maps"| DTO;
+ROUTER -->|"reuses"| EXEC;
+ROUTER -->|"reuses"| JOBS;
+AUTH -->|"exempts /api/"| ROUTER;
+UI -->|"calls"| PROXY;
+PROXY -->|"forwards /api/*"| ROUTER;
+UI -->|"reads and writes"| PRISMA;
+UI -->|"calls"| AIGW;
+AIGW -->|"verifies and meters"| KEYS;
+AIGW -->|"uses live catalog"| OPENPROXY["OpenProxy /models and chat completions"];
+DEVICE -->|"adb and uiautomator"| ANDROID["Real Android device or emulator"];
+DAMRU -->|"live preflight"| DAMRUHOST["Damru host and Redroid workers"];
+WEBDOCKER -->|"serves"| UI;
+SERVICES -->|"runs"| DEVICE;
+SERVICES -->|"runs"| DAMRU;
+COMPOSE -->|"orchestrates"| WEBDOCKER;
+COMPOSE -->|"orchestrates"| SERVICES;
+README -->|"documents"| UI;
+class MAIN,EXEC,JOBS,AUTH,CAT existing;
+class STORE,ROUTER,KEYS,DTO,UI,PROXY,PRISMA,AIGW,DEVICE,DAMRU added;
+class OPENPROXY,ANDROID,DAMRUHOST verified;
+class WEBDOCKER,SERVICES,COMPOSE,README deploy;
+```
+
+#### Section 5 Review Summary
+
+- **Existing Code Reused (95% Rule):** the console API extends the existing FastAPI app, catalog loader, executor, session store, job manager, and auth middleware; the Next.js console reuses the existing 13-view UI, workflow engine, Prisma client, and device bridge rather than creating parallel services.
+- **Live AI Model Discovery Proof:** OpenProxy `/models` was queried live on 2026-12-31 and returned the current catalog (including `auto`, `fast`, `smart`, `best`, `code`, `squad-fast`, `squad-smart`, `miniapps-*`, `reap-*`, `rea-hybrid`, `harvest`); the gateway resolves every model request against that live catalog and falls back only to OpenProxy's dynamic `auto` router, never to a static or oldest model id.
+- **Verification:** `pytest tests/ -q` → 482 passed; `ruff check .` → All checks passed; `pnpm typecheck` → clean (Next app + Bun mini-services); `pnpm lint` → 0 errors; `pnpm build` → Next.js 16.5.3 standalone build succeeded; live smoke tests verified key creation, `/v1/models`, non-streaming and streaming chat completions, usage metering, and all console API groups through the Next.js runtime proxy.
+- **Open items:** `apk-skill-project` changes remain uncommitted pending approval; the web console work is ready to commit and open as a PR on `shadow-apk-gateway`.
+
+
+---
+
+### Section 6: Web Console Pipeline Parity, Runtime Skills, MCP Setup, and Custom Ports (Completed: 2026-12-31 12:00)
+
+- [x] 6.1 Gateway pipeline parity: extended `PipelineJob`/`JobManager` with `skip_dynamic`, added `to_job_dto` skill/profile/verification fields, shared `job_event_stream` SSE helper, and console routes `GET /api/jobs/{id}/result`, `/events`, `/log`, `/artifact`, `GET /api/skills`, `/api/skills/{id}`, `/skill.md`, `/mcp`, `POST /api/skills/{id}/verify`, `GET /api/apps/{id}/skill.md`; `POST /api/jobs` accepts multipart `apk`/`apk_file`/`file` plus `profile`, `skip_dynamic`, `skip_review`, `device_serial`, `vision_model`, `webhook_url`.
+- [x] 6.2 Web console pipeline: rewrote `PipelineView.tsx` to upload the real APK via `submitPipelineJob`, expose profile (`api`/`uichat`/`both`) and skip/device/vision/webhook controls, render skill/verification/warning/needsHuman fields, and link SKILL.md, skill.json, artifact ZIP, job.log, result JSON, verify and MCP setup; added SSE per-job stream and compiled-skills panel.
+- [x] 6.3 Runtime Skills view: added `SkillsView.tsx` and shared `SkillMcpDialog.tsx`, wired into `page.tsx` nav/shortcuts and `CommandPalette.tsx`; updated `PipelineToaster.tsx` and `pipeline-ws` to carry `skillId`, `profile`, `verified`, `needsHuman`, `warnings`, and failed-job events.
+- [x] 6.4 Custom ports: replaced every default port across Python, Next.js, Bun mini-services, Caddy, Dockerfiles, compose, env examples, README, docs and examples with gateway 18473, console 17321, pipeline-ws 17303, Damru 17310/17311, device 17312/17313, Caddy 17381, MCP HTTP 17382, runtime API 18474, emulator host mappings 17354/17355.
+- [x] 6.5 Docs and verification: updated README (14 views, Pipeline & Runtime Skills, console API table, ports table), DocsView (L6 UI Skill, profiles section, MCP setup, FAQ, M11), and `docs/plans/apk2skill-integration-plan.md`; `pytest tests/test_console_api.py` 12 passed, `ruff check` clean, `pnpm typecheck`/`pnpm lint`/`pnpm build` clean.
+
+#### Architectural Integration Diagram — Section 6
+
+```mermaid
+flowchart TB
+classDef existing fill:#1e293b,stroke:#64748b,color:#f8fafc,stroke-width:1px;
+classDef added fill:#065f46,stroke:#10b981,color:#ecfdf5,stroke-width:2px;
+classDef verified fill:#7c2d12,stroke:#f97316,color:#fff7ed,stroke-width:2px;
+subgraph Existing_Gateway ["Existing Gateway Modules Reused"]
+  ORCH["orchestrator.py PipelineJob and stages"];
+  JOBS["jobs.py JobManager"];
+  MAIN["main.py FastAPI app"];
+  SKILLREG["SkillRegistry and skill_compiler.py"];
+  RUNTIME["apps/runtime MCP server and API"];
+end
+subgraph Added_Console_Pipeline ["Added Console Pipeline and Skills API"]
+  DTO["console/dto.py job and skill DTO fields"];
+  SKILLS["console/skills.py MCP payload and verification DTO"];
+  STREAM["console/job_stream.py shared SSE stream"];
+  ROUTER["console/router.py jobs and skills routes"];
+end
+subgraph Added_Web_UI ["Added Web Console Pipeline and Runtime Skills UI"]
+  PIPE["PipelineView.tsx real upload and artifacts"];
+  SKILLVIEW["SkillsView.tsx compiled skills list"];
+  MCPDIALOG["SkillMcpDialog.tsx MCP setup"];
+  PCLIENT["lib/pipeline/client.ts multipart and SSE"];
+  SCLIENT["lib/skills/client.ts skills and verify"];
+  TOASTER["PipelineToaster.tsx and pipeline-ws skill events"];
+end
+subgraph Ports_Docs ["Custom Ports and Documentation"]
+  PORTS["Custom ports across Python web compose Caddy"];
+  README["README and DocsView and tasks ledger"];
+end
+ORCH -->|"skip_dynamic and profile"| JOBS;
+JOBS -->|"job dict"| DTO;
+SKILLREG -->|"SkillSpec"| SKILLS;
+SKILLS -->|"MCP config and verification"| ROUTER;
+DTO -->|"job DTO"| ROUTER;
+STREAM -->|"SSE frames"| ROUTER;
+MAIN -->|"mounts"| ROUTER;
+PIPE -->|"multipart upload"| PCLIENT;
+PCLIENT -->|"POST /api/jobs"| ROUTER;
+PIPE -->|"SSE and result and artifact"| ROUTER;
+SKILLVIEW -->|"GET /api/skills"| SCLIENT;
+SCLIENT -->|"skills and verify"| ROUTER;
+MCPDIALOG -->|"GET /api/skills id mcp"| SCLIENT;
+TOASTER -->|"skillId and profile events"| PIPE;
+ROUTER -->|"reuses"| JOBS;
+ROUTER -->|"reuses"| SKILLREG;
+ROUTER -->|"reuses"| RUNTIME;
+PORTS -->|"configures"| MAIN;
+PORTS -->|"configures"| PIPE;
+README -->|"documents"| PIPE;
+README -->|"documents"| SKILLVIEW;
+class ORCH,JOBS,MAIN,SKILLREG,RUNTIME existing;
+class DTO,SKILLS,STREAM,ROUTER,PIPE,SKILLVIEW,MCPDIALOG,PCLIENT,SCLIENT,TOASTER added;
+class PORTS,README verified;
+```
+
+#### Section 6 Review Summary
+
+- **Existing Code Reused (95% Rule):** the console pipeline extends the existing `PipelineJob`, `JobManager`, `SkillRegistry`, `skill_compiler`, and `apps/runtime` MCP server; the web console reuses the existing Pipeline view, socket.io stream, toaster, and command palette rather than adding parallel services.
+- **Verification:** `pytest tests/test_console_api.py -q` → 12 passed; `ruff check` on changed Python files → clean; `pnpm typecheck` → clean; `pnpm lint` → 0 errors; `pnpm build` → Next.js 16.5.3 standalone build succeeded.
+- **Open items:** live end-to-end APK smoke test on custom ports pending; `apk-skill-project` changes remain uncommitted pending approval.

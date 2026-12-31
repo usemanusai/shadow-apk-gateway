@@ -110,7 +110,7 @@ def run_mcp(
     registry: SkillRegistry,
     *,
     transport: str = "stdio",
-    port: int = 8081,
+    port: int = 17382,
 ) -> None:
     """Run the MCP server over stdio or streamable HTTP."""
     mcp = create_mcp_server(registry)

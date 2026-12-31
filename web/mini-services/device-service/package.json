@@ -1,0 +1,13 @@
+{
+  "name": "device-service",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "bun --hot index.ts",
+    "start": "bun index.ts"
+  },
+  "dependencies": {
+    "fast-xml-parser": "^4.5.0",
+    "socket.io": "^4.8.1"
+  }
+}

@@ -6,7 +6,6 @@ session management, job submission, audit inspection, and catalog diffing.
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import os
@@ -22,9 +21,12 @@ from pydantic import BaseModel
 from apps.analyzer.src.ui_device import DeviceError, create_device
 from apps.gateway.src.audit import AuditLogger
 from apps.gateway.src.auth import AuthMiddleware
+from apps.gateway.src.console.job_stream import job_event_stream
+from apps.gateway.src.console.router import ConsoleAuthError, ConsoleDeps, build_console_router
+from apps.gateway.src.console.store import ConsoleStore
 from apps.gateway.src.executor import ExecutionRequest, Executor
 from apps.gateway.src.jobs import MAX_APK_DOWNLOAD_BYTES, JobError, JobManager
-from apps.gateway.src.orchestrator import Orchestrator, PipelineStage
+from apps.gateway.src.orchestrator import Orchestrator
 from apps.gateway.src.rate_limit import RateLimiter
 from apps.gateway.src.session import SessionManager, SessionStartRequest
 from apps.gateway.src.skill_compiler import verify_skill
@@ -86,6 +88,7 @@ async def lifespan(app: FastAPI):
     finally:
         await _job_manager.shutdown()
         await _executor.aclose()
+        _console_store.close()
 
 
 app = FastAPI(
@@ -94,6 +97,11 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
 )
+
+@app.exception_handler(ConsoleAuthError)
+async def _console_auth_error(_request: Request, exc: ConsoleAuthError) -> JSONResponse:
+    return JSONResponse(status_code=exc.status_code, content=exc.content)
+
 
 # CORS — allow all origins for development
 app.add_middleware(
@@ -182,6 +190,9 @@ def load_catalog_from_file(path: str | Path) -> ActionCatalog:
 
 _job_manager = _build_job_manager()
 
+_console_data_dir = Path(os.environ.get("GATEWAY_DATA_DIR", "./data"))
+_console_store = ConsoleStore(_console_data_dir / "console.db")
+
 
 def _persist_catalog(app_id: str) -> None:
     """Persist a catalog back to its source file, if it has one."""
@@ -195,7 +206,29 @@ def _persist_catalog(app_id: str) -> None:
         logger.warning("Could not persist catalog %s to %s: %s", app_id, path, exc)
 
 
+# === Console API (web UI data plane) ===
+
+app.include_router(
+    build_console_router(
+        ConsoleDeps(
+            catalogs=_catalogs,
+            catalog_paths=_catalog_paths,
+            persist_catalog=_persist_catalog,
+            job_manager=_job_manager,
+            session_manager=_session_manager,
+            audit_logger=_audit_logger,
+            rate_limiter=_rate_limiter,
+            executor=_executor,
+            store=_console_store,
+            data_dir=_console_data_dir,
+            skill_registry=_skill_registry,
+        )
+    )
+)
+
+
 # === Health Check ===
+
 
 @app.get("/health")
 async def health_check():
@@ -208,6 +241,7 @@ async def health_check():
 
 
 # === App Routes ===
+
 
 @app.get("/apps")
 async def list_apps():
@@ -241,6 +275,7 @@ async def get_app(app_id: str):
 
 
 # === Action Routes ===
+
 
 @app.get("/apps/{app_id}/actions")
 async def list_actions(
@@ -303,6 +338,7 @@ async def patch_action(app_id: str, action_id: str, body: PatchActionRequest):
 
 # === Execution Routes ===
 
+
 @app.post("/apps/{app_id}/actions/{action_id}/execute")
 async def execute_action(
     app_id: str,
@@ -363,6 +399,7 @@ async def execute_action(
 
 # === Spec Routes ===
 
+
 @app.get("/apps/{app_id}/spec.json")
 async def get_spec_json(app_id: str):
     """Get OpenAPI 3.1 JSON spec for an app."""
@@ -382,6 +419,7 @@ async def get_spec_yaml(app_id: str):
 
 
 # === Session Routes ===
+
 
 @app.post("/apps/{app_id}/sessions/start")
 async def start_session(app_id: str, body: SessionStartRequest):
@@ -414,6 +452,7 @@ async def delete_session(app_id: str, session_id: str):
 
 # === Audit Routes ===
 
+
 @app.get("/apps/{app_id}/audit")
 async def get_audit_entries(
     app_id: str,
@@ -433,6 +472,7 @@ async def get_audit_entries(
 
 # === Diff Routes (M9 — Multi-APK Diffing) ===
 
+
 @app.get("/apps/{app_id}/diff/{other_app_id}")
 async def diff_apps(app_id: str, other_app_id: str):
     """Compare the API surface of two catalogs (added/removed/changed actions)."""
@@ -445,6 +485,7 @@ async def diff_apps(app_id: str, other_app_id: str):
 
 
 # === Job Routes ===
+
 
 class JobSubmitRequest(BaseModel):
     apk_url: str | None = None
@@ -546,57 +587,8 @@ async def get_job_events(job_id: str):
     job = _job_manager.get(job_id)
     if job is None:
         raise HTTPException(404, f"Job {job_id} not found")
-
-    async def event_stream():
-        queue = _job_manager.subscribe_events(job_id)
-        try:
-            if job.stage in (PipelineStage.COMPLETE, PipelineStage.FAILED):
-                payload = {
-                    "event": "complete" if job.stage == PipelineStage.COMPLETE else "failed",
-                    "job_id": job.job_id,
-                    "stage": job.stage.value,
-                    "progress": job.progress,
-                    "error": job.error,
-                    "skill_id": job.skill_id,
-                    "skill_path": job.skill_path,
-                }
-                yield f"data: {json.dumps(payload)}\n\n"
-                yield "event: done\ndata: {}\n\n"
-                return
-            while True:
-                try:
-                    payload = await asyncio.wait_for(queue.get(), timeout=15.0)
-                except TimeoutError:
-                    current = _job_manager.get(job_id)
-                    if current is not None and current.stage in (
-                        PipelineStage.COMPLETE,
-                        PipelineStage.FAILED,
-                    ):
-                        payload = {
-                            "event": "complete"
-                            if current.stage == PipelineStage.COMPLETE
-                            else "failed",
-                            "job_id": current.job_id,
-                            "stage": current.stage.value,
-                            "progress": current.progress,
-                            "error": current.error,
-                            "skill_id": current.skill_id,
-                            "skill_path": current.skill_path,
-                        }
-                        yield f"data: {json.dumps(payload)}\n\n"
-                        yield "event: done\ndata: {}\n\n"
-                        return
-                    yield ": keep-alive\n\n"
-                    continue
-                yield f"data: {json.dumps(payload)}\n\n"
-                if payload.get("event") in ("complete", "failed"):
-                    yield "event: done\ndata: {}\n\n"
-                    return
-        finally:
-            _job_manager.unsubscribe_events(job_id, queue)
-
     return StreamingResponse(
-        event_stream(),
+        job_event_stream(_job_manager, job_id),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
@@ -702,6 +694,7 @@ async def verify_skill_route(skill_id: str, body: VerifySkillRequest):
 
 # === Helpers ===
 
+
 def _get_catalog(app_id: str) -> ActionCatalog:
     """Retrieve a catalog or raise 404."""
     if app_id not in _catalogs:
@@ -711,4 +704,5 @@ def _get_catalog(app_id: str) -> ActionCatalog:
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8080)
+
+    uvicorn.run(app, host="0.0.0.0", port=18473)

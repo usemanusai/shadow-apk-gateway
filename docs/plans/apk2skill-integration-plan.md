@@ -512,7 +512,7 @@ Stream response: `data: {"id":..., "object":"chat.completion.chunk", "created":.
 | `select_model` | `skill_id, model_query` | `{status, selected_model}` |
 | `attach_file` | `skill_id, local_file_path` | `{status, remote_path}` |
 
-Transports: `stdio` (default) and `streamable-http` (`--transport http --port 8081`).
+Transports: `stdio` (default) and `streamable-http` (`--transport http --port 17382`).
 
 ---
 
@@ -646,13 +646,13 @@ flowchart LR
 - `stream_watcher.py`: `StreamWatcher(device, skill)`; `watch(prompt_sent_at) -> AsyncGenerator[StreamEvent]`; Signals A–E (blueprint §5.1), completion rule §5.2, timeout → `finish_reason: "timeout"` with partial text; yields `delta` events (`new_text[len(prev):]`) and a final `complete` event.
 - `extractor.py`: `ResponseExtractor.extract(device, skill, snapshot) -> (text, method)`; clipboard sentinel `__APK2SKILL_SENTINEL_<uuid>__` → tap `ACTION_COPY_RESPONSE` → poll clipboard up to 1500ms → fallback DOM text of `CONTAINER_LATEST_RESPONSE` → fallback scroll-stitch (swipe + longest-common-suffix/prefix dedupe).
 - `controller.py`: `SkillController(skill, device_pool)`; `get_state()`, `new_chat()`, `send_prompt(prompt, new_session=False, model=None, timeout_sec=180)`, `stop_generation()`, `get_latest_response()`, `select_model(model_query)`, `attach_file(local_file_path)`; text injection: `uiautomator2.set_text` or clipboard paste (`set_clipboard` + `KEYCODE_PASTE`), fallback AdbKeyboard broadcast; modal auto-dismiss (up to 2 retries, blueprint §10.5); `AUTH_REQUIRED` → structured `AuthRequiredError` (no login automation).
-- `mcp_server.py`: `FastMCP("apk2skill")`; 8 tools from §5.9; `--transport stdio|http`, `--port 8081`; uses `SkillRegistry` + `SkillController`.
+- `mcp_server.py`: `FastMCP("apk2skill")`; 8 tools from §5.9; `--transport stdio|http`, `--port 17382`; uses `SkillRegistry` + `SkillController`.
 - `rest_api.py`: `router = APIRouter()` + `create_app(skills_dir)`; `/v1/models`, `/v1/chat/completions` (blocking + SSE via `StreamingResponse`), `/v1/apps/{skill_id}/new_chat|stop|state`; optional `GATEWAY_API_KEY` check when standalone.
 - `cli.py`: click group `apk2skill`:
   - `compile <path> [--device SERIAL] [--static-only] [--vision-model MODEL] [--out skills/]`
   - `verify <SKILL.md> [--device SERIAL] [--static-only]`
-  - `serve-mcp --skills-dir skills/ [--transport stdio|http] [--port 8081]`
-  - `serve-api --skills-dir skills/ [--host 127.0.0.1] [--port 8000]`
+  - `serve-mcp --skills-dir skills/ [--transport stdio|http] [--port 17382]`
+  - `serve-api --skills-dir skills/ [--host 127.0.0.1] [--port 18474]`
 
 ### 7.2 Concurrency & device safety
 
@@ -698,7 +698,7 @@ export function subscribeGatewayEvents(baseUrl, jobId, onEvent) { /* GET /jobs/{
 ### 8.4 MCP documentation (`ui/skill-md/mcp-setup.js`, `MCP_SETUP_INSTRUCTIONS`)
 
 - Add `buildStep4RuntimeMCP()` documenting the new `apk2skill` MCP server:
-  - `command: "apk2skill"`, `args: ["serve-mcp", "--skills-dir", "skills/"]` (stdio) or `--transport http --port 8081`.
+  - `command: "apk2skill"`, `args: ["serve-mcp", "--skills-dir", "skills/"]` (stdio) or `--transport http --port 17382`.
   - Tool table: `list_available_apps`, `get_app_state`, `new_chat`, `send_prompt`, `stop_generation`, `get_latest_response`, `select_model`, `attach_file`.
 - Include it in `generateSkillMd` behind option `includeRuntimeMcp` (default `false` so existing output is unchanged) and append a section to `MCP_SETUP_INSTRUCTIONS`.
 - `ui/skill-md/skillmd-workflow.js` `ANDROID_MCP_TOOLS` / `APK_MCP_TOOLS` stay as-is; the runtime MCP tool names are a separate list.
@@ -740,8 +740,8 @@ apk2skill = "apps.runtime.src.cli:cli"
 | `GATEWAY_MAX_CONCURRENT_DEVICE_JOBS` | `1` | Device-bound compile/probe concurrency |
 | `GATEWAY_UI_PROBE_TIMEOUT_SECONDS` | `180` | Max dynamic probe duration |
 | `GATEWAY_VISION_MODEL` | unset | Enables Set-of-Mark vision fallback when set |
-| `GATEWAY_RUNTIME_HOST` / `GATEWAY_RUNTIME_PORT` | `127.0.0.1` / `8000` | Standalone `apk2skill serve-api` bind |
-| `GATEWAY_MCP_PORT` | `8081` | Streamable-HTTP MCP port |
+| `GATEWAY_RUNTIME_HOST` / `GATEWAY_RUNTIME_PORT` | `127.0.0.1` / `18474` | Standalone `apk2skill serve-api` bind |
+| `GATEWAY_MCP_PORT` | `17382` | Streamable-HTTP MCP port |
 
 ### 9.3 Security & ethics
 
@@ -866,7 +866,7 @@ apk2skill = "apps.runtime.src.cli:cli"
 1. Should `apk2skill` live inside `shadow-apk-gateway` (recommended) or as its own repo?
 2. Do you want the browser app to compile AI-chat SKILL.md **via the gateway** (recommended) or also add a JS-only static fallback?
 3. Which vision provider/model should the optional Set-of-Mark fallback use (litellm model string), or keep it disabled by default?
-4. Should `/v1/*` be mounted inside the gateway on port 8080 (recommended, behind `GATEWAY_API_KEY`) or only as a separate service on port 8000?
+4. Should `/v1/*` be mounted inside the gateway on port 18473 (recommended, behind `GATEWAY_API_KEY`) or only as a separate service on port 18474?
 
 ---
 

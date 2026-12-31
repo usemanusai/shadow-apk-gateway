@@ -79,6 +79,7 @@ class PipelineJob:
     webhook_url: str | None = None
     actions_discovered: int = 0
     profile: str = "api"
+    skip_dynamic: bool = False
     skill_id: str | None = None
     skill_path: str | None = None
     ui_framework: str | None = None
@@ -112,6 +113,7 @@ class PipelineJob:
             "replay_report_path": self.replay_report_path,
             "actions_discovered": self.actions_discovered,
             "profile": self.profile,
+            "skip_dynamic": self.skip_dynamic,
             "skill_id": self.skill_id,
             "skill_path": self.skill_path,
             "ui_framework": self.ui_framework,
@@ -149,6 +151,7 @@ class PipelineJob:
             webhook_url=data.get("webhook_url"),
             actions_discovered=int(data.get("actions_discovered", 0)),
             profile=str(data.get("profile", "api")),
+            skip_dynamic=bool(data.get("skip_dynamic", False)),
             skill_id=data.get("skill_id"),
             skill_path=data.get("skill_path"),
             ui_framework=data.get("ui_framework"),
