@@ -134,6 +134,8 @@ export interface JobDTO {
     catalogPath?: string | null;
     openapiPath?: string | null;
     verifiedDynamically?: boolean;
+    aetherCapturePath?: string | null;
+    aetherCaptureOk?: boolean;
   };
   uiFramework?: string | null;
   launcherActivity?: string | null;
@@ -142,6 +144,25 @@ export interface JobDTO {
   openapiPath?: string | null;
   harPath?: string | null;
   replayReportPath?: string | null;
+  aetherCapturePath?: string | null;
+  aetherCaptureOk?: boolean;
+  aetherCapture?: {
+    ok?: boolean;
+    device_serial?: string;
+    package_name?: string;
+    foreground?: string;
+    artifacts?: Record<string, string>;
+    artifact_relpaths?: Record<string, string>;
+    steps?: Array<{ stage: string; ok: boolean; ms: number; error?: string }>;
+    warnings?: string[];
+    ui_xml_chars?: number;
+    screenshot_path?: string;
+    logcat_chars?: number;
+    static_analysis?: Record<string, unknown>;
+    frida_message_count?: number;
+    proxy_flow_count?: number;
+    duration_ms?: number;
+  } | null;
 }
 
 export interface SkillDTO {

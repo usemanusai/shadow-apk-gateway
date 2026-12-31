@@ -1,23 +1,47 @@
 :17381 {
-	@transform_port_query {
-		query XTransformPort=*
+	bind 127.0.0.1
+
+	@pipeline {
+		query XTransformPort=17303
+	}
+	handle @pipeline {
+		forward_auth 127.0.0.1:18473 {
+			uri /api/auth/verify
+		}
+		reverse_proxy 127.0.0.1:17303 {
+			flush_interval -1
+		}
 	}
 
-	handle @transform_port_query {
-		reverse_proxy localhost:{query.XTransformPort} {
-			header_up Host {host}
-			header_up X-Forwarded-For {remote_host}
-			header_up X-Forwarded-Proto {scheme}
-			header_up X-Real-IP {remote_host}
+	@damru {
+		query XTransformPort=17310
+	}
+	handle @damru {
+		forward_auth 127.0.0.1:18473 {
+			uri /api/auth/verify
+		}
+		reverse_proxy 127.0.0.1:17310 {
+			flush_interval -1
+		}
+	}
+
+	@device {
+		query XTransformPort=17312
+	}
+	handle @device {
+		forward_auth 127.0.0.1:18473 {
+			uri /api/auth/verify
+		}
+		reverse_proxy 127.0.0.1:17312 {
+			flush_interval -1
 		}
 	}
 
 	handle {
-		reverse_proxy localhost:17321 {
-			header_up Host {host}
-			header_up X-Forwarded-For {remote_host}
-			header_up X-Forwarded-Proto {scheme}
-			header_up X-Real-IP {remote_host}
+		reverse_proxy 127.0.0.1:17321 {
+			header_up X-Forwarded-Proto https
+			header_up X-Forwarded-Host shadow-apk-gateway.zero-api.dev
+			flush_interval -1
 		}
 	}
 }

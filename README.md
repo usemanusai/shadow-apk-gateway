@@ -712,13 +712,54 @@ pnpm services
 | <code>DEVICE_SERVICE_URL</code> / <code>DAMRU_SERVICE_URL</code> | Mini-service REST endpoints (defaults <code>http://127.0.0.1:17313</code> / <code>:17311</code>). |
 | <code>NEXT_PUBLIC_PIPELINE_SOCKET_URL</code> / <code>NEXT_PUBLIC_DAMRU_SOCKET_URL</code> | Browser socket.io endpoints (defaults use the Caddy <code>XTransformPort</code> proxy). |
 
+### Admin login & mandatory Google 2FA
+
+The console is admin-only and uses the ARTEX-RAVERSE login portal contract (username + password + JWT session + route guard) with a mandatory RFC 6238 Google Authenticator second factor:
+
+- **Login page** — `web/src/app/login/page.tsx` is a split-screen portal (branding panel + credential form) that requires the 6-digit TOTP code on every sign-in. First-run setup shows the Google Authenticator QR code, secret, and password enrollment form.
+- **Gateway auth** — `apps/gateway/src/console/auth.py` implements bcrypt password hashing (legacy SHA-256 Aether hashes are accepted and upgraded on rotation), TOTP verification with a ±1 step window and replay protection persisted in SQLite, HS256 JWT sessions with issuer/expiry/jti and credential-generation binding, per-IP login rate limiting with per-username failure tracking that never blocks valid credentials, and session revocation on logout/password change/2FA rotation. First-run setup completion is atomic and invalidates every other pending setup; 2FA rotation is bound to the initiating session and credential generation.
+- **Session transport** — the gateway sets an HttpOnly, SameSite=Lax, Secure-when-HTTPS `shadow_session` cookie and also returns a Bearer token for CLI/API clients. `GET /api/auth/session` reports the active session; `POST /api/auth/logout` revokes it.
+- **Route guard** — `web/src/proxy.ts` verifies cookie or Bearer sessions and `X-Api-Key` credentials against the gateway for pages and `/api/*` (except `/api/auth/*` and the BYOK `/v1/*` surface), parsing `GATEWAY_AUTH_REQUIRED` with the same `1/true/yes/on` semantics as the gateway. Unauthenticated pages redirect to `/login?next=…`; unauthenticated API calls return `401`. The gateway guards every console route (all HTTP methods except `/api/auth/*`) and enforces `GATEWAY_AUTH_REQUIRED` on legacy `/apps/*`, `/jobs/*`, `/skills/*`, and `/v1/*` routes.
+- **Session menu** — the console header exposes change password, 2FA rotation, and sign out. Google Authenticator enrollment is shown only during first-run setup; the live TOTP secret is never exported after enrollment.
+- **Reusing Aether credentials** — point `GATEWAY_AUTH_CONFIG` at an existing Aether `admin_totp.json` (keys `admin_password_hash` + `secret`) to use the same Google Authenticator entry; copy it to a separate file so password changes do not break the Aether portal.
+
+Auth API endpoints:
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/api/auth/status` | Public auth status (initialized, auth_required, issuer, setup_required) |
+| `POST` | `/api/auth/login` | Username + password + TOTP code → session cookie + Bearer token |
+| `POST` | `/api/auth/logout` | Revoke the current session and clear the cookie |
+| `GET` | `/api/auth/session` | Current session state |
+| `POST` | `/api/auth/setup/begin` | First-run setup with the setup token → TOTP secret + QR |
+| `POST` | `/api/auth/setup/complete` | Set the admin password and enable 2FA |
+| `POST` | `/api/auth/change-password` | Change password (requires current password + TOTP; revokes sessions) |
+| `GET` | `/api/auth/2fa/setup` | Returns `409 already_enrolled` after enrollment; use 2FA rotation to replace the secret |
+| `POST` | `/api/auth/2fa/rotate` | Start 2FA rotation (requires current TOTP) |
+| `POST` | `/api/auth/2fa/rotate/complete` | Confirm the new TOTP secret (revokes sessions) |
+
+### Aether AI Phone clone & ShadowOS ROM
+
+Dynamic UI probing runs against a real ADB device. The deployment includes a clone of the cloud Aether AI Phone:
+
+- **Container** — `shadow-aether-phone` runs `aether-phone:shadow-clone` with the cloned data directory `/opt/shadow-aether-phone-data`, privileged binder/KVM access, and ADB published on `127.0.0.1:17356` (model `V2247`, Android 13).
+- **Parity** — root (`su -c id` → `uid=0(root)`), Magisk Kitsune 31.0, the full module set, Zygisk Next, Vector (`VectorZygiskBridge`), and disabled LSPosed match the original. The existing `/data/adb/spoof_vivo_v2247.sh` is wired into boot via `/data/adb/service.d/spoof_vivo_v2247.sh`, and the mimicry profile/watchdog is synced so `ro.debuggable=0`, `ro.adb.secure=1`, the V2247 build fingerprint, `ro.hardware=mt6769`, and the Vodafone telephony props persist across reboots.
+- **ROM** — `ShadowOS-ROM-v1.zip` and `shadow-os-v1-prod.json` are built from the AetherOS v4 Magisk-module overlay with rebranded `shadow-*` modules, service scripts, and documentation. Reproduce with `scripts/build-shadowos-rom.sh [source-rom.zip] [output-dir]`.
+- **Gateway wiring** — `GATEWAY_RUNTIME_DEVICE=127.0.0.1:17356` and `GATEWAY_ADB_PATH=/usr/bin/adb`. `resolve_adb_path()` checks `GATEWAY_ADB_PATH`/`ADB_PATH`, `ANDROID_HOME`/`ANDROID_SDK_ROOT`, `PATH`, and common Windows/Linux SDK locations, so dynamic UI probing no longer fails with “adb not found”.
+- **Live capture** — `uichat` and `both` jobs run an `aether_capture` stage against the live 11-server, 223-tool Aether APK Lab MCP daemon at `http://127.0.0.1:8793`; see [docs/aether-capture-parity.md](docs/aether-capture-parity.md) for the full stage and artifact list.
+
+### Public deployment
+
+`https://shadow-apk-gateway.zero-api.dev` is served by the Cloudflare tunnel → Caddy on `127.0.0.1:17381` → Next.js console on `127.0.0.1:17321` → Python gateway on `127.0.0.1:18473`. Caddy binds `127.0.0.1`, routes only the allow-listed `XTransformPort` socket.io endpoints (`17303`, `17310`, `17312`), and runs `forward_auth` against the gateway's `/api/auth/verify` before proxying them; the mini-services also validate the session cookie on socket.io connections. Caddy sets `X-Forwarded-Proto: https` so the session cookie is Secure. The deployment uses dedicated systemd units (`shadow-apk-gateway.service`, `shadow-apk-gateway-console.service`, `shadow-apk-gateway-pipeline.service`, `shadow-apk-gateway-damru.service`, `shadow-apk-gateway-device.service`, `shadow-apk-gateway-caddy.service`).
+
 ### Pipeline & Runtime Skills
 
 The Pipeline view is wired to the real apk2skill pipeline in the Python gateway — no mock jobs or fake progress:
 
 - **Real upload** — the selected `.apk` is posted as multipart form data to `POST /api/jobs` (field `apk`), together with `profile` (`api` | `uichat` | `both`), `skip_dynamic`, `skip_review`, optional `device_serial`, `vision_model` and `webhook_url`.
 - **Live progress** — socket.io (`pipeline-ws`, port 17303) pushes snapshots/progress/log/finished frames; the expanded job also subscribes to the gateway SSE stream (`GET /api/jobs/{id}/events`), with 1.5 s polling as a fallback.
-- **Artifacts** — completed jobs expose `skillId`, `verified`, `verifiedDynamically`, `needsHuman`, `warnings`, `elapsedSeconds`, `outputKind`, `outputName` and direct links to `SKILL.md`, `skill.json`, the artifact ZIP, `job.log` and the full result JSON.
+- **Aether live capture** — before dynamic probing, `aether_capture` stages the base APK plus any split APKs, installs the complete set, launches it on the live clone, and records `device_info`, `package_info`, `foreground`, `ui_dump`, `screenshot`, `screen_record`, `logcat`, `static_analysis`, `frida_messages`, optional `proxy_flows`, and `aether_capture.json` under `<job output>/aether_capture/`. Capture verifies the foreground package against the uploaded package and marks the result `attributed`/`unattributed` with a warning when they differ. Jobs sharing a device serial are serialized, and optional capture failures are recorded as warnings without aborting UI probing or skill compilation.
+- **Artifacts** — completed jobs expose `skillId`, `verified`, `verifiedDynamically`, `needsHuman`, `warnings`, `elapsedSeconds`, `outputKind`, `outputName`, `aetherCapturePath`, `aetherCaptureOk`, and `aetherCapture` with `artifact_relpaths`, plus direct links to `SKILL.md`, `skill.json`, the artifact ZIP, `job.log`, the full result JSON, and every live capture artifact.
 - **Runtime Skills view** — lists every compiled skill from `GET /api/skills`, runs static verification (`POST /api/skills/{id}/verify`), opens the MCP setup dialog (`GET /api/skills/{id}/mcp`) and links to the matching app catalog.
 - **MCP setup** — the dialog renders the real `apk2skill serve-mcp` config and setup guide for the 8 runtime tools (`list_available_apps`, `get_app_state`, `new_chat`, `send_prompt`, `stop_generation`, `get_latest_response`, `select_model`, `attach_file`).
 
@@ -733,6 +774,7 @@ Console API endpoints used by the UI:
 | `GET` | `/api/jobs/{id}/events` | SSE stream (`stage`, `complete`, `failed`, `done`) |
 | `GET` | `/api/jobs/{id}/log` | Captured job log |
 | `GET` | `/api/jobs/{id}/artifact` | ZIP bundle of the job output |
+| `GET` | `/api/jobs/{id}/artifact/{path}` | One file from the job output directory |
 | `GET` | `/api/skills` | List compiled runtime skills |
 | `GET` | `/api/skills/{id}` | Skill spec JSON |
 | `GET` | `/api/skills/{id}/skill.md` | Raw `SKILL.md` |
@@ -878,6 +920,7 @@ apk2skill serve-api --skills-dir ./skills --host 0.0.0.0 --port 18474
 | `GET` | `/jobs/{id}/events` | SSE stream of job events |
 | `GET` | `/jobs/{id}/log` | Job log lines |
 | `GET` | `/jobs/{id}/artifact` | Artifact zip (includes `skills/<id>/SKILL.md`) |
+| `GET` | `/jobs/{id}/artifact/{file_path}` | One file from the job output directory (for example `aether_capture/screenshot.png`); served as an attachment with `nosniff` and a sandbox CSP |
 | `GET` | `/skills` | List compiled runtime skills |
 | `GET` | `/skills/{skill_id}` | Skill metadata and spec |
 | `GET` | `/skills/{skill_id}/skill.md` | Raw `SKILL.md` |

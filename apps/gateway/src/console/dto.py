@@ -373,6 +373,8 @@ def to_job_dto(job: dict[str, Any], log_lines: list[str] | None = None) -> dict[
         "catalogPath": catalog_path,
         "openapiPath": openapi_path,
         "verifiedDynamically": bool(job.get("verified_dynamically", False)),
+        "aetherCapturePath": job.get("aether_capture_path"),
+        "aetherCaptureOk": bool(job.get("aether_capture_ok", False)),
     }
     job_id = str(job.get("job_id") or "")
     elapsed = job.get("elapsed_seconds")
@@ -417,4 +419,7 @@ def to_job_dto(job: dict[str, Any], log_lines: list[str] | None = None) -> dict[
         "openapiPath": openapi_path,
         "harPath": job.get("har_path"),
         "replayReportPath": job.get("replay_report_path"),
+        "aetherCapturePath": job.get("aether_capture_path"),
+        "aetherCaptureOk": bool(job.get("aether_capture_ok", False)),
+        "aetherCapture": job.get("aether_capture"),
     }

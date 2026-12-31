@@ -49,6 +49,7 @@ class PipelineStage(StrEnum):
     REVIEWING = "reviewing"
     REPLAYING = "replaying"
     UI_STATIC_ANALYSIS = "ui_static_analysis"
+    AETHER_CAPTURE = "aether_capture"
     UI_DYNAMIC_PROBING = "ui_dynamic_probing"
     SKILL_COMPILING = "skill_compiling"
     COMPLETE = "complete"
@@ -88,6 +89,9 @@ class PipelineJob:
     needs_human: bool = False
     verified_dynamically: bool = False
     skill_verified: bool = False
+    aether_capture_path: str | None = None
+    aether_capture_ok: bool = False
+    aether_capture: dict[str, Any] | None = None
     warnings: list[str] = field(default_factory=list)
 
     @property
@@ -122,6 +126,9 @@ class PipelineJob:
             "needs_human": self.needs_human,
             "verified_dynamically": self.verified_dynamically,
             "skill_verified": self.skill_verified,
+            "aether_capture_path": self.aether_capture_path,
+            "aether_capture_ok": self.aether_capture_ok,
+            "aether_capture": self.aether_capture,
             "warnings": list(self.warnings),
         }
 
@@ -160,6 +167,9 @@ class PipelineJob:
             needs_human=bool(data.get("needs_human", False)),
             verified_dynamically=bool(data.get("verified_dynamically", False)),
             skill_verified=bool(data.get("skill_verified", False)),
+            aether_capture_path=data.get("aether_capture_path"),
+            aether_capture_ok=bool(data.get("aether_capture_ok", False)),
+            aether_capture=data.get("aether_capture"),
             warnings=list(data.get("warnings", []) or []),
         )
 
@@ -204,6 +214,7 @@ class Orchestrator:
         self.on_skill_ready = on_skill_ready
         self._ui_prober_runner = ui_prober_runner
         self.vision_model = vision_model
+        self._device_locks: dict[str, asyncio.Lock] = {}
 
     # ------------------------------------------------------------------
     # Job persistence
@@ -427,11 +438,22 @@ class Orchestrator:
                 await self._emit(job, "stage")
 
                 if not skip_dynamic:
-                    job.stage = PipelineStage.UI_DYNAMIC_PROBING
-                    logger.info("[%s] UI dynamic probing", job.job_id)
-                    dynamic_findings = await self._ui_dynamic_probing(
-                        job, manifest, static_candidates
-                    )
+                    serial = self._resolve_device_serial(job)
+                    async with contextlib.AsyncExitStack() as stack:
+                        if serial:
+                            job.device_serial = serial
+                            await stack.enter_async_context(self._device_lock(serial))
+                        job.stage = PipelineStage.AETHER_CAPTURE
+                        logger.info("[%s] Aether live capture", job.job_id)
+                        await self._aether_capture(job, manifest)
+                        job.progress = base + 0.50 * span
+                        await self._emit(job, "stage")
+
+                        job.stage = PipelineStage.UI_DYNAMIC_PROBING
+                        logger.info("[%s] UI dynamic probing", job.job_id)
+                        dynamic_findings = await self._ui_dynamic_probing(
+                            job, manifest, static_candidates
+                        )
                 job.progress = base + 0.65 * span
                 await self._emit(job, "stage")
 
@@ -478,6 +500,60 @@ class Orchestrator:
         candidates_path.write_text(candidates.model_dump_json(indent=2), encoding="utf-8")
         return candidates
 
+    def _resolve_device_serial(self, job: PipelineJob) -> str | None:
+        from apps.analyzer.src.ui_device import default_serial
+
+        return (
+            job.device_serial
+            or os.environ.get("AETHER_DEVICE_SERIAL", "").strip()
+            or os.environ.get("GATEWAY_RUNTIME_DEVICE", "").strip()
+            or default_serial()
+        )
+
+    def _device_lock(self, serial: str) -> asyncio.Lock:
+        lock = self._device_locks.get(serial)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._device_locks[serial] = lock
+        return lock
+
+    async def _aether_capture(self, job: PipelineJob, manifest: dict):
+        """Run the live Aether AI Phone capture stack for an uploaded APK."""
+        from apps.analyzer.src.aether_capture import AetherCapture, AetherCaptureConfig
+
+        serial = self._resolve_device_serial(job)
+        if not serial:
+            job.warnings.append("Aether capture skipped: no live Android device available")
+            return None
+        job.device_serial = serial
+        capture = AetherCapture(AetherCaptureConfig(device_serial=serial))
+        base_apk = manifest.get("base_apk_path") or job.apk_path
+        split_apks = list(manifest.get("split_apk_paths") or [])
+        try:
+            result = await capture.run(
+                base_apk,
+                manifest.get("package_name", "unknown"),
+                job.output_dir,
+                launcher_activity=manifest.get("launcher_activity"),
+                device_serial=serial,
+                split_apk_paths=split_apks,
+            )
+        except Exception as exc:
+            logger.warning("[%s] Aether capture failed: %s", job.job_id, exc)
+            job.warnings.append(f"Aether capture failed: {str(exc)[:240]}")
+            job.aether_capture_ok = False
+            job.aether_capture = {"ok": False, "error": str(exc)[:300]}
+            return None
+        job.aether_capture = result.to_dict()
+        job.aether_capture_ok = bool(result.ok)
+        job.aether_capture_path = str(
+            Path(job.output_dir) / "aether_capture" / "aether_capture.json"
+        )
+        for warning in result.warnings:
+            if warning not in job.warnings:
+                job.warnings.append(warning)
+        return result
+
     async def _ui_dynamic_probing(self, job: PipelineJob, manifest: dict, static_candidates):
         """Run Probes 1-6 against a device/emulator and return DynamicFindings."""
         if self._ui_prober_runner is not None:
@@ -487,12 +563,14 @@ class Orchestrator:
 
         manifest_obj = IngestManifest.model_validate(manifest)
 
-        if job.device_serial:
+        serial = self._resolve_device_serial(job)
+        if serial:
+            job.device_serial = serial
             from apps.analyzer.src.ui_device import AdbDevice
             from apps.analyzer.src.ui_prober import UIProber
 
             try:
-                device = AdbDevice(job.device_serial)
+                device = AdbDevice(serial)
                 prober = UIProber(device)
                 findings = await prober.run(
                     manifest_obj, static_candidates, job.output_dir, apk_path=job.apk_path
@@ -620,14 +698,17 @@ class Orchestrator:
 
     def dynamic_analysis_available(self) -> bool:
         """Return True when the host has the tooling required for dynamic analysis."""
-        android_home = os.environ.get("ANDROID_HOME", "")
-        adb = shutil.which("adb") or (
-            str(Path(android_home) / "platform-tools" / "adb") if android_home else None
+        from apps.analyzer.src.ui_device import resolve_adb_path
+
+        adb = resolve_adb_path()
+        adb_ok = Path(adb).is_file() or bool(shutil.which(adb))
+        android_home = os.environ.get("ANDROID_HOME", "") or os.environ.get(
+            "ANDROID_SDK_ROOT", ""
         )
         emulator = shutil.which("emulator") or (
             str(Path(android_home) / "emulator" / "emulator") if android_home else None
         )
-        return bool(adb and Path(adb).exists() and emulator and Path(emulator).exists())
+        return bool(adb_ok and emulator and Path(emulator).exists())
 
     async def _dynamic_analysis(self, job: PipelineJob, manifest: dict) -> list[dict]:
         """Run dynamic analysis (emulator + Frida) and return trace records.

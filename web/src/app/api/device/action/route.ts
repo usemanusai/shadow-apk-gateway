@@ -55,6 +55,33 @@ function audit(rt: ReturnType<typeof getPhoneRuntime>, type: string, summary: st
   void rt;
 }
 
+function decodeXmlEntities(value: string): string {
+  return value
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&amp;/g, "&");
+}
+
+function extractUiText(xml: string, focusedOnly: boolean, trim = true): string {
+  const nodes = xml.match(/<node\b[^>]*>/g) ?? [];
+  const out: string[] = [];
+  for (const node of nodes) {
+    const focused = /\bfocused="true"/.test(node);
+    if (focusedOnly && !focused) continue;
+    const textMatch = node.match(/\btext="([^"]*)"/);
+    const descMatch = node.match(/\bcontent-desc="([^"]*)"/);
+    const rawText = decodeXmlEntities(textMatch?.[1] ?? "");
+    const rawDesc = decodeXmlEntities(descMatch?.[1] ?? "");
+    const text = trim ? rawText.trim() : rawText;
+    const desc = trim ? rawDesc.trim() : rawDesc;
+    if (trim ? text : text.trim()) out.push(text);
+    else if (!focusedOnly && (trim ? desc : desc.trim())) out.push(desc);
+  }
+  return out.join("\n");
+}
+
 function clampPct(v: number | undefined): number | null {
   const n = Number(v);
   if (!Number.isFinite(n) || n < 0 || n > 100) return null;
@@ -98,8 +125,11 @@ export async function POST(req: Request) {
         return NextResponse.json({ ok: true });
       }
       case "type": {
-        const text = String(body.text ?? "").slice(0, 4_000);
+        const text = String(body.text ?? "");
         if (!text) return NextResponse.json({ error: "text required" }, { status: 400 });
+        if (text.length > 4_000) {
+          return NextResponse.json({ error: "text exceeds 4000 characters" }, { status: 400 });
+        }
         await rt.userType(text);
         audit(rt, "type", `user typed ${text.length} chars`);
         return NextResponse.json({ ok: true });
@@ -107,6 +137,21 @@ export async function POST(req: Request) {
       case "enter": {
         await rt.userEnter();
         return NextResponse.json({ ok: true });
+      }
+      case "clipboard_paste": {
+        const text = String(body.text ?? "");
+        if (!text) return NextResponse.json({ error: "text required" }, { status: 400 });
+        if (text.length > 4_000) {
+          return NextResponse.json({ error: "text exceeds 4000 characters" }, { status: 400 });
+        }
+        await rt.userType(text);
+        return NextResponse.json({ ok: true });
+      }
+      case "clipboard_copy": {
+        const xml = await rt.uiDump(true);
+        const focused = extractUiText(xml, true, false);
+        const all = extractUiText(xml, false, false);
+        return NextResponse.json({ ok: true, text: focused || all });
       }
 
       // ── Apps (real launches / stops) ──

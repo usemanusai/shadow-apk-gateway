@@ -41,9 +41,23 @@ class AuthMiddleware(BaseHTTPMiddleware):
     Exempt paths (health checks, docs) are always allowed.
     """
 
-    def __init__(self, app, api_key: str | None = None):
+    def __init__(
+        self,
+        app,
+        api_key: str | None = None,
+        auth_manager=None,
+        store=None,
+    ):
         super().__init__(app)
         self.api_key = api_key or os.environ.get("GATEWAY_API_KEY", "")
+        self.auth_manager = auth_manager
+        self.store = store
+        self.auth_required = os.environ.get("GATEWAY_AUTH_REQUIRED", "").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        )
 
     async def dispatch(self, request: Request, call_next):
         # Skip auth for exempt paths. The console API (/api/*) enforces its own
@@ -51,12 +65,38 @@ class AuthMiddleware(BaseHTTPMiddleware):
         if request.url.path in AUTH_EXEMPT_PATHS or request.url.path.startswith("/api/"):
             return await call_next(request)
 
-        if self.api_key:
-            # Check header first
-            provided_key = request.headers.get("X-Gateway-Key", "")
+        if self.auth_required and self.auth_manager is not None:
+            if self.auth_manager.verify_request(request) is not None:
+                return await call_next(request)
+            provided_key = (
+                request.headers.get("X-Gateway-Key", "")
+                or request.headers.get("X-Api-Key", "")
+                or request.query_params.get("api_key", "")
+            )
             if not provided_key:
-                # Check query param
-                provided_key = request.query_params.get("api_key", "")
+                return JSONResponse(
+                    status_code=401,
+                    content={"detail": "Admin login required. Sign in at /login."},
+                )
+            if self.store is not None:
+                from apps.gateway.src.console import keys as keys_mod
+
+                auth = keys_mod.authenticate(self.store, provided_key, self.api_key)
+                valid = auth.presented and (auth.env_matched or auth.key is not None)
+            else:
+                valid = bool(self.api_key) and _constant_time_compare(
+                    provided_key, self.api_key
+                )
+            if not valid:
+                return JSONResponse(status_code=401, content={"detail": "Invalid API key"})
+            return await call_next(request)
+
+        if self.api_key:
+            provided_key = (
+                request.headers.get("X-Gateway-Key", "")
+                or request.headers.get("X-Api-Key", "")
+                or request.query_params.get("api_key", "")
+            )
 
             if not provided_key:
                 return JSONResponse(

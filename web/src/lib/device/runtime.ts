@@ -407,8 +407,8 @@ class PhoneRuntimeImpl {
   }
 
   /** Real UI hierarchy dump (uiautomator). */
-  async uiDump(): Promise<string> {
-    return deviceBridge.uiDump();
+  async uiDump(fresh = false): Promise<string> {
+    return deviceBridge.uiDump(fresh);
   }
 
   /** Real element probe — find visible nodes matching a query. */

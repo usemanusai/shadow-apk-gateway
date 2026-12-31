@@ -18,6 +18,7 @@ import type { JobDTO, SkillDTO, SkillVerificationDTO } from "@/lib/types";
 import {
   fetchJobLog,
   fetchJobResult,
+  jobArtifactFileUrl,
   jobArtifactUrl,
   jobLogUrl,
   submitPipelineJob,
@@ -49,7 +50,7 @@ import {
 const LAYERS = [
   { id: "L1", label: "Ingest", detail: "apktool → dex/smali", stages: ["ingesting"] },
   { id: "L2", label: "Static Parsers", detail: "retrofit · okhttp · webview · js · deeplinks", stages: ["static_analysis"] },
-  { id: "L3", label: "Dynamic", detail: "AVD + Frida hooks + TLS bypass", stages: ["dynamic_analysis"] },
+  { id: "L3", label: "Dynamic", detail: "Aether live capture + Frida hooks + TLS bypass", stages: ["aether_capture", "dynamic_analysis"] },
   { id: "L4", label: "Merge + Review", detail: "URL normalize · cluster · score", stages: ["merging", "reviewing"] },
   { id: "L5", label: "Gateway", detail: "OpenAPI 3.1 + REST executor", stages: ["generating", "replaying"] },
   { id: "L6", label: "UI Skill", detail: "UI hierarchy → SKILL.md + MCP", stages: ["ui_static_analysis", "ui_dynamic_probing", "skill_compiling"] },
@@ -58,7 +59,7 @@ const LAYERS = [
 const PROFILES: { id: PipelineProfile; label: string; detail: string }[] = [
   { id: "api", label: "API Catalog", detail: "Static + dynamic API extraction → OpenAPI 3.1" },
   { id: "uichat", label: "AI-Chat SKILL.md", detail: "UI hierarchy → runtime skill + MCP server" },
-  { id: "both", label: "Both", detail: "API catalog + runtime skill in one run" },
+  { id: "both", label: "Both", detail: "API catalog + runtime skill + Aether live capture" },
 ];
 
 type LiveEvent = { at: string };
@@ -140,7 +141,7 @@ export function PipelineView({ onNavigate }: { onNavigate: (v: string, appId?: s
   const [viewers, setViewers] = useState(0);
   const [lastEventAt, setLastEventAt] = useState<string | null>(null);
   const [file, setFile] = useState<File | null>(null);
-  const [profile, setProfile] = useState<PipelineProfile>("api");
+  const [profile, setProfile] = useState<PipelineProfile>("both");
   const [skipDynamic, setSkipDynamic] = useState(false);
   const [skipReview, setSkipReview] = useState(false);
   const [deviceSerial, setDeviceSerial] = useState("");
@@ -580,7 +581,7 @@ export function PipelineView({ onNavigate }: { onNavigate: (v: string, appId?: s
                   <Input
                     value={deviceSerial}
                     onChange={(e) => setDeviceSerial(e.target.value)}
-                    placeholder="emulator-5554"
+                    placeholder="auto (live Aether phone)"
                     className="h-9 border-zinc-800 bg-black/40 font-mono text-xs"
                   />
                 </div>
@@ -875,6 +876,11 @@ function JobCard({
                 <ShieldCheck className="h-3 w-3" /> dynamic verified
               </span>
             )}
+            {job.aetherCaptureOk && (
+              <span className="inline-flex items-center gap-1 rounded border border-violet-500/30 bg-violet-500/10 px-2 py-1 font-mono text-[10px] text-violet-300">
+                <Radio className="h-3 w-3" /> live capture
+              </span>
+            )}
             {job.needsHuman && (
               <span className="inline-flex items-center gap-1 rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 font-mono text-[10px] text-amber-300">
                 <TriangleAlert className="h-3 w-3" /> needs human
@@ -889,6 +895,35 @@ function JobCard({
               <span className="font-mono text-[10px] text-zinc-500">{job.elapsedSeconds.toFixed(1)}s</span>
             )}
           </div>
+
+          {job.aetherCapture && (
+            <div className="rounded border border-zinc-800 bg-black/30 px-3 py-2 text-[10px] text-zinc-400">
+              <span className="font-mono uppercase tracking-widest text-zinc-500">Aether live capture</span>{" "}
+              {job.aetherCapture.ok ? "ok" : "partial"} · {job.aetherCapture.device_serial || "no device"} ·{" "}
+              {job.aetherCapture.frida_message_count ?? 0} Frida msgs · {job.aetherCapture.logcat_chars ?? 0} logcat chars ·{" "}
+              {job.aetherCapture.ui_xml_chars ?? 0} UI chars
+              {job.aetherCapture.warnings && job.aetherCapture.warnings.length > 0
+                ? ` · ${job.aetherCapture.warnings.length} warning(s)`
+                : ""}
+            </div>
+          )}
+
+          {job.aetherCapture?.artifact_relpaths && Object.keys(job.aetherCapture.artifact_relpaths).length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="font-mono text-[10px] uppercase tracking-widest text-muted-foreground">live capture artifacts</span>
+              {Object.entries(job.aetherCapture.artifact_relpaths).map(([name, rel]) => (
+                <a
+                  key={name}
+                  href={jobArtifactFileUrl(job.id, rel)}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 rounded border border-zinc-700 bg-black/30 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300 hover:border-emerald-500/40 hover:text-emerald-300"
+                >
+                  {name}
+                </a>
+              ))}
+            </div>
+          )}
 
           {job.warnings && job.warnings.length > 0 && (
             <ul className="list-disc space-y-0.5 rounded border border-amber-500/30 bg-amber-500/5 py-2 pl-6 pr-3 text-[11px] text-amber-200">

@@ -5,6 +5,7 @@
 // any gateway host/port and streams SSE responses without buffering.
 
 import { NextRequest } from "next/server";
+import { authRequired as authRequiredEnv } from "@/lib/auth-mode";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -29,12 +30,25 @@ const HOP_BY_HOP = new Set([
 async function proxy(req: NextRequest, path: string[]): Promise<Response> {
   const search = req.nextUrl.search;
   const target = `${gatewayBase()}/api/${path.map(encodeURIComponent).join("/")}${search}`;
+  const isAuthPath = path[0] === "auth";
+  const authRequired = authRequiredEnv();
+  const hasCookie = Boolean(req.cookies.get("shadow_session")?.value);
+  const hasBearer = (req.headers.get("authorization") ?? "").toLowerCase().startsWith("bearer ");
+  const hasApiKey = Boolean(req.headers.get("x-api-key")?.trim());
+  if (authRequired && !isAuthPath && !hasCookie && !hasBearer && !hasApiKey) {
+    return Response.json(
+      { error: "unauthorized", detail: "Admin login required. Sign in at /login." },
+      { status: 401 },
+    );
+  }
   const headers = new Headers();
   req.headers.forEach((value, key) => {
     if (!HOP_BY_HOP.has(key.toLowerCase())) headers.set(key, value);
   });
   const operatorKey = process.env.GATEWAY_API_KEY?.trim();
-  if (operatorKey && !headers.has("x-api-key")) headers.set("x-api-key", operatorKey);
+  if (operatorKey && !isAuthPath && !authRequired && !headers.has("x-api-key")) {
+    headers.set("x-api-key", operatorKey);
+  }
   const init: RequestInit = {
     method: req.method,
     headers,

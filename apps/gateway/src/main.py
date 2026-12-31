@@ -15,12 +15,13 @@ from typing import Annotated, Literal
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from apps.analyzer.src.ui_device import DeviceError, create_device
 from apps.gateway.src.audit import AuditLogger
 from apps.gateway.src.auth import AuthMiddleware
+from apps.gateway.src.console.auth import AuthManager
 from apps.gateway.src.console.job_stream import job_event_stream
 from apps.gateway.src.console.router import ConsoleAuthError, ConsoleDeps, build_console_router
 from apps.gateway.src.console.store import ConsoleStore
@@ -111,8 +112,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Auth middleware — activated only when GATEWAY_API_KEY is set
-app.add_middleware(AuthMiddleware)
+# Auth middleware is installed after the console store/auth manager are built.
 
 # Runtime OpenAI-compatible API (apk2skill) — mounted under /v1
 try:
@@ -192,6 +192,14 @@ _job_manager = _build_job_manager()
 
 _console_data_dir = Path(os.environ.get("GATEWAY_DATA_DIR", "./data"))
 _console_store = ConsoleStore(_console_data_dir / "console.db")
+_auth_manager = AuthManager(_console_store, _console_data_dir)
+
+# Auth middleware — enforces GATEWAY_AUTH_REQUIRED sessions/keys on legacy routes.
+app.add_middleware(
+    AuthMiddleware,
+    auth_manager=_auth_manager,
+    store=_console_store,
+)
 
 
 def _persist_catalog(app_id: str) -> None:
@@ -222,6 +230,7 @@ app.include_router(
             store=_console_store,
             data_dir=_console_data_dir,
             skill_registry=_skill_registry,
+            auth_manager=_auth_manager,
         )
     )
 )
@@ -618,6 +627,35 @@ async def get_job_artifact(job_id: str):
         content=data,
         media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{job_id}.zip"'},
+    )
+
+
+@app.get("/jobs/{job_id}/artifact/{file_path:path}")
+async def get_job_artifact_file(job_id: str, file_path: str):
+    """Serve one artifact file from the job's output directory."""
+    try:
+        path = _job_manager.artifact_file(job_id, file_path)
+    except JobError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    media_type = "application/octet-stream"
+    suffix = path.suffix.lower()
+    if suffix == ".png":
+        media_type = "image/png"
+    elif suffix == ".xml":
+        media_type = "application/xml"
+    elif suffix in (".json",):
+        media_type = "application/json"
+    elif suffix in (".txt", ".log"):
+        media_type = "text/plain; charset=utf-8"
+    return FileResponse(
+        path,
+        media_type=media_type,
+        filename=path.name,
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+            "Cache-Control": "no-store",
+        },
     )
 
 

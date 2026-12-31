@@ -8,6 +8,7 @@ catalogs, executor, audit trail, sessions, jobs and the console SQLite store.
 from __future__ import annotations
 
 import json
+import mimetypes
 import os
 import re
 import time
@@ -21,9 +22,10 @@ from urllib.parse import parse_qs, urlparse
 import httpx
 from cryptography.fernet import Fernet
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
 from apps.gateway.src.audit import AuditLogger
+from apps.gateway.src.console import auth as auth_mod
 from apps.gateway.src.console import diff as diff_engine
 from apps.gateway.src.console import dto as dto_mod
 from apps.gateway.src.console import keys as keys_mod
@@ -240,6 +242,7 @@ class ConsoleDeps:
     store: ConsoleStore
     data_dir: Path
     skill_registry: Any = None
+    auth_manager: Any = None
 
 
 def _source_ip(request: Request) -> str:
@@ -326,6 +329,9 @@ class ConsoleService:
     def _env_key(self) -> str:
         return os.environ.get("GATEWAY_API_KEY", "").strip()
 
+    def _auth_manager(self) -> Any:
+        return getattr(self.deps, "auth_manager", None)
+
     def _authorize(
         self,
         request: Request,
@@ -336,6 +342,45 @@ class ConsoleService:
         action_name: str | None = None,
         method: str = "",
     ) -> tuple[keys_mod.AuthContext | None, JSONResponse | None]:
+        auth_manager = self._auth_manager()
+        if (
+            auth_manager is not None
+            and getattr(auth_manager, "auth_required", False)
+        ):
+            session = auth_manager.verify_request(request)
+            if session is not None:
+                return (
+                    keys_mod.AuthContext(
+                        presented=True,
+                        env_matched=True,
+                        source_ip=_source_ip(request),
+                        scopes=sorted(keys_mod.VALID_SCOPES),
+                    ),
+                    None,
+                )
+            if not request.headers.get("x-api-key"):
+                return None, JSONResponse(
+                    status_code=401,
+                    content={
+                        "error": "unauthorized",
+                        "detail": "Admin login required. Sign in at /login.",
+                    },
+                )
+            auth, error = keys_mod.authorize(
+                self.store,
+                request.headers.get("x-api-key"),
+                scope,
+                self._env_key(),
+                source_ip=_source_ip(request),
+                path=path,
+                app_id=app_id,
+                action_name=action_name,
+                method=method,
+            )
+            if error is not None:
+                status = int(error.pop("status"))
+                return auth, JSONResponse(status_code=status, content=error)
+            return auth, None
         auth, error = keys_mod.authorize(
             self.store,
             request.headers.get("x-api-key"),
@@ -351,6 +396,48 @@ class ConsoleService:
             status = int(error.pop("status"))
             return auth, JSONResponse(status_code=status, content=error)
         return auth, None
+
+    def _authenticate_request(self, request: Request) -> JSONResponse | None:
+        """Require a valid admin session or API key without enforcing a scope."""
+        auth_manager = self._auth_manager()
+        auth_required = bool(
+            auth_manager is not None and getattr(auth_manager, "auth_required", False)
+        )
+        if auth_required:
+            if auth_manager is not None and auth_manager.verify_request(request) is not None:
+                return None
+            presented = request.headers.get("x-api-key")
+            if not presented:
+                return JSONResponse(
+                    status_code=401,
+                    content={
+                        "error": "unauthorized",
+                        "detail": "Admin login required. Sign in at /login.",
+                    },
+                )
+            auth = keys_mod.authenticate(
+                self.store, presented, self._env_key(), _source_ip(request)
+            )
+            if not auth.presented or (not auth.env_matched and auth.key is None):
+                return JSONResponse(
+                    status_code=401,
+                    content={"error": "unauthorized", "detail": "Invalid API key"},
+                )
+            return None
+        if self._env_key():
+            presented = request.headers.get("x-api-key")
+            auth = keys_mod.authenticate(
+                self.store, presented, self._env_key(), _source_ip(request)
+            )
+            if not auth.presented or (not auth.env_matched and auth.key is None):
+                return JSONResponse(
+                    status_code=401,
+                    content={
+                        "error": "unauthorized",
+                        "detail": "Missing or invalid X-Api-Key header",
+                    },
+                )
+        return None
 
     def _find_action(self, action_id: str) -> tuple[ActionCatalog, ActionObject] | None:
         for catalog in self.deps.catalogs.values():
@@ -2072,6 +2159,13 @@ class ConsoleService:
         except JobError:
             return None
 
+    def job_artifact_file(self, job_id: str, relative_path: str) -> Path | None:
+        """Return one file from a job output directory, or None when unavailable."""
+        try:
+            return self.deps.job_manager.artifact_file(job_id, relative_path)
+        except (JobError, ValueError):
+            return None
+
     # ── Runtime skills (apk2skill) ───────────────────────────────────────
 
     def _skill_registry(self) -> Any:
@@ -2608,15 +2702,257 @@ def build_console_router(deps: ConsoleDeps) -> APIRouter:
     service = ConsoleService(deps)
 
     async def _read_guard(request: Request) -> None:
-        if request.method not in ("GET", "HEAD"):
+        if request.url.path.startswith("/api/auth/"):
             return
-        _auth, denied = service._authorize(
-            request, "read", request.url.path, method=request.method
-        )
+        if request.method in ("GET", "HEAD"):
+            _auth, denied = service._authorize(
+                request, "read", request.url.path, method=request.method
+            )
+            if denied is not None:
+                raise ConsoleAuthError(denied.status_code, json.loads(denied.body.decode()))
+            return
+        denied = service._authenticate_request(request)
         if denied is not None:
             raise ConsoleAuthError(denied.status_code, json.loads(denied.body.decode()))
 
     router = APIRouter(prefix="/api", dependencies=[Depends(_read_guard)])
+
+    def _auth_manager() -> Any:
+        return getattr(deps, "auth_manager", None)
+
+    def _auth_error(exc: auth_mod.AuthError) -> JSONResponse:
+        headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after else None
+        return JSONResponse(status_code=exc.status_code, content=exc.to_dict(), headers=headers)
+
+    def _auth_unavailable() -> JSONResponse:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "error": "auth_unavailable",
+                "detail": "Admin authentication is not configured on this gateway.",
+            },
+        )
+
+    def _is_secure_request(request: Request) -> bool:
+        forwarded = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+        return forwarded == "https" or request.url.scheme == "https"
+
+    def _set_session_cookie(
+        response: JSONResponse, token: str, max_age: int, request: Request
+    ) -> None:
+        response.set_cookie(
+            key=auth_mod.SESSION_COOKIE,
+            value=token,
+            max_age=max_age,
+            httponly=True,
+            secure=_is_secure_request(request),
+            samesite="lax",
+            path="/",
+        )
+
+    def _clear_session_cookie(response: JSONResponse, request: Request) -> None:
+        response.delete_cookie(
+            key=auth_mod.SESSION_COOKIE,
+            path="/",
+            httponly=True,
+            secure=_is_secure_request(request),
+            samesite="lax",
+        )
+
+    async def _json_body(request: Request) -> dict[str, Any]:
+        try:
+            body = await request.json()
+        except Exception:
+            return {}
+        return body if isinstance(body, dict) else {}
+
+    def _require_admin(request: Request) -> tuple[dict[str, Any] | None, JSONResponse | None]:
+        manager = _auth_manager()
+        if manager is None:
+            return None, _auth_unavailable()
+        session = manager.verify_request(request)
+        if session is None:
+            return None, JSONResponse(
+                status_code=401,
+                content={"error": "unauthorized", "detail": "Admin login required."},
+            )
+        return session, None
+
+    @router.get("/auth/status")
+    async def auth_status():
+        manager = _auth_manager()
+        if manager is None:
+            return {
+                "initialized": False,
+                "auth_required": False,
+                "totp_enabled": False,
+                "username": "admin",
+                "account": "",
+                "issuer": "Shadow APK Gateway",
+                "setup_required": True,
+            }
+        return manager.status()
+
+    @router.post("/auth/login")
+    async def auth_login(request: Request):
+        manager = _auth_manager()
+        if manager is None:
+            return _auth_unavailable()
+        body = await _json_body(request)
+        try:
+            result = manager.login(
+                str(body.get("username") or ""),
+                str(body.get("password") or ""),
+                str(body.get("totp_code") or body.get("totp") or body.get("code") or ""),
+                source_ip=_source_ip(request),
+                user_agent=request.headers.get("user-agent", ""),
+            )
+        except auth_mod.AuthError as exc:
+            return _auth_error(exc)
+        response = JSONResponse(content=result)
+        _set_session_cookie(response, result["token"], int(result["expires_in"]), request)
+        return response
+
+    @router.post("/auth/logout")
+    async def auth_logout(request: Request):
+        manager = _auth_manager()
+        if manager is not None:
+            manager.logout(manager.token_from_request(request))
+        response = JSONResponse(content={"ok": True})
+        _clear_session_cookie(response, request)
+        return response
+
+    @router.get("/auth/session")
+    async def auth_session(request: Request):
+        manager = _auth_manager()
+        session = manager.verify_request(request) if manager is not None else None
+        if session is None:
+            return {"authenticated": False, "username": None, "role": None, "expires_at": None}
+        return {
+            "authenticated": True,
+            "username": session["username"],
+            "role": session["role"],
+            "expires_at": session["expires_at"],
+        }
+
+    @router.get("/auth/verify")
+    async def auth_verify(request: Request):
+        manager = _auth_manager()
+        if manager is None or not getattr(manager, "auth_required", False):
+            return {"ok": True}
+        if manager.verify_request(request) is not None:
+            return {"ok": True}
+        presented = request.headers.get("x-api-key")
+        if presented:
+            auth = keys_mod.authenticate(
+                service.store, presented, service._env_key(), _source_ip(request)
+            )
+            if auth.presented and (auth.env_matched or auth.key is not None):
+                return {"ok": True}
+        return JSONResponse(
+            status_code=401,
+            content={"error": "unauthorized", "detail": "Admin login required."},
+        )
+
+    @router.post("/auth/setup/begin")
+    async def auth_setup_begin(request: Request):
+        manager = _auth_manager()
+        if manager is None:
+            return _auth_unavailable()
+        body = await _json_body(request)
+        try:
+            return manager.setup_begin(str(body.get("setup_token") or ""))
+        except auth_mod.AuthError as exc:
+            return _auth_error(exc)
+
+    @router.post("/auth/setup/complete")
+    async def auth_setup_complete(request: Request):
+        manager = _auth_manager()
+        if manager is None:
+            return _auth_unavailable()
+        body = await _json_body(request)
+        try:
+            result = manager.setup_complete(
+                str(body.get("setup_id") or ""),
+                str(body.get("password") or ""),
+                str(body.get("totp_code") or body.get("totp") or body.get("code") or ""),
+                source_ip=_source_ip(request),
+                user_agent=request.headers.get("user-agent", ""),
+            )
+        except auth_mod.AuthError as exc:
+            return _auth_error(exc)
+        response = JSONResponse(content=result)
+        _set_session_cookie(response, result["token"], int(result["expires_in"]), request)
+        return response
+
+    @router.post("/auth/change-password")
+    async def auth_change_password(request: Request):
+        _session, denied = _require_admin(request)
+        if denied is not None:
+            return denied
+        manager = _auth_manager()
+        if manager is None:
+            return _auth_unavailable()
+        body = await _json_body(request)
+        try:
+            result = manager.change_password(
+                str(body.get("current_password") or ""),
+                str(body.get("new_password") or ""),
+                str(body.get("totp_code") or body.get("totp") or body.get("code") or ""),
+            )
+        except auth_mod.AuthError as exc:
+            return _auth_error(exc)
+        response = JSONResponse(content=result)
+        _clear_session_cookie(response, request)
+        return response
+
+    @router.get("/auth/2fa/setup")
+    async def auth_2fa_setup(request: Request):
+        _session, denied = _require_admin(request)
+        if denied is not None:
+            return denied
+        manager = _auth_manager()
+        if manager is None:
+            return _auth_unavailable()
+        try:
+            return manager.two_factor_setup()
+        except auth_mod.AuthError as exc:
+            return _auth_error(exc)
+
+    @router.post("/auth/2fa/rotate")
+    async def auth_2fa_rotate(request: Request):
+        session, denied = _require_admin(request)
+        if denied is not None:
+            return denied
+        manager = _auth_manager()
+        if manager is None:
+            return _auth_unavailable()
+        body = await _json_body(request)
+        try:
+            return manager.rotate_2fa_begin(
+                str(body.get("totp_code") or body.get("totp") or body.get("code") or ""),
+                session_jti=str(session.get("jti") or "") if session else "",
+            )
+        except auth_mod.AuthError as exc:
+            return _auth_error(exc)
+
+    @router.post("/auth/2fa/rotate/complete")
+    async def auth_2fa_rotate_complete(request: Request):
+        session, denied = _require_admin(request)
+        if denied is not None:
+            return denied
+        manager = _auth_manager()
+        if manager is None:
+            return _auth_unavailable()
+        body = await _json_body(request)
+        try:
+            return manager.rotate_2fa_complete(
+                str(body.get("setup_id") or ""),
+                str(body.get("totp_code") or body.get("totp") or body.get("code") or ""),
+                session_jti=str(session.get("jti") or "") if session else "",
+            )
+        except auth_mod.AuthError as exc:
+            return _auth_error(exc)
 
     @router.get("/stats")
     async def stats():
@@ -2718,6 +3054,14 @@ def build_console_router(deps: ConsoleDeps) -> APIRouter:
 
     @router.patch("/apps/{app_id}/sessions/{session_id}")
     async def patch_session(app_id: str, session_id: str, request: Request):
+        _auth, denied = service._authorize(
+            request,
+            "execute",
+            f"/apps/{app_id}/sessions/{session_id}",
+            method="PATCH",
+        )
+        if denied is not None:
+            return denied
         body = await _json_body(request)
         try:
             session = service.patch_session(app_id, session_id, body)
@@ -2728,7 +3072,15 @@ def build_console_router(deps: ConsoleDeps) -> APIRouter:
         return session
 
     @router.delete("/apps/{app_id}/sessions/{session_id}")
-    async def delete_session(app_id: str, session_id: str):
+    async def delete_session(app_id: str, session_id: str, request: Request):
+        _auth, denied = service._authorize(
+            request,
+            "execute",
+            f"/apps/{app_id}/sessions/{session_id}",
+            method="DELETE",
+        )
+        if denied is not None:
+            return denied
         result = service.delete_session(app_id, session_id)
         if result is None:
             return JSONResponse(status_code=404, content={"error": "session_not_found"})
@@ -2830,6 +3182,9 @@ def build_console_router(deps: ConsoleDeps) -> APIRouter:
 
     @router.post("/audit")
     async def add_audit(request: Request):
+        _auth, denied = service._authorize(request, "review", "/api/audit", method="POST")
+        if denied is not None:
+            return denied
         body = await _json_body(request)
         return service.add_audit(body)
 
@@ -2878,11 +3233,17 @@ def build_console_router(deps: ConsoleDeps) -> APIRouter:
 
     @router.post("/keys/verify")
     async def verify_key(request: Request):
+        _auth, denied = service._authorize(request, "admin", "/api/keys/verify", method="POST")
+        if denied is not None:
+            return denied
         body = await _json_body(request)
         return service.verify_key(body)
 
     @router.post("/keys/usage")
     async def meter_key_usage(request: Request):
+        _auth, denied = service._authorize(request, "admin", "/api/keys/usage", method="POST")
+        if denied is not None:
+            return denied
         body = await _json_body(request)
         return service.meter_key_usage(body)
 
@@ -2940,6 +3301,23 @@ def build_console_router(deps: ConsoleDeps) -> APIRouter:
             headers={"Content-Disposition": f'attachment; filename="{job_id}.zip"'},
         )
 
+    @router.get("/jobs/{job_id}/artifact/{file_path:path}")
+    async def get_job_artifact_file(job_id: str, file_path: str):
+        path = service.job_artifact_file(job_id, file_path)
+        if path is None or not path.is_file():
+            return JSONResponse(status_code=404, content={"error": "artifact_not_found"})
+        media_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        return FileResponse(
+            path,
+            media_type=media_type,
+            filename=path.name,
+            headers={
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "default-src 'none'; sandbox",
+                "Cache-Control": "no-store",
+            },
+        )
+
     @router.get("/skills")
     async def list_skills():
         return service.list_skills()
@@ -2967,6 +3345,11 @@ def build_console_router(deps: ConsoleDeps) -> APIRouter:
 
     @router.post("/skills/{skill_id}/verify")
     async def verify_skill(skill_id: str, request: Request):
+        _auth, denied = service._authorize(
+            request, "execute", f"/api/skills/{skill_id}/verify", method="POST"
+        )
+        if denied is not None:
+            return denied
         body = await _json_body(request)
         static_only = bool(body.get("static_only", True))
         device_serial = body.get("device_serial")
@@ -2992,7 +3375,12 @@ def build_console_router(deps: ConsoleDeps) -> APIRouter:
         return Response(content=markdown, media_type="text/markdown")
 
     @router.delete("/jobs/{job_id}")
-    async def cancel_job(job_id: str):
+    async def cancel_job(job_id: str, request: Request):
+        _auth, denied = service._authorize(
+            request, "execute", f"/api/jobs/{job_id}", method="DELETE"
+        )
+        if denied is not None:
+            return denied
         return await service.cancel_job(job_id)
 
     @router.get("/damru/profiles")

@@ -180,6 +180,21 @@ class ConsoleStore:
                 gpu TEXT NOT NULL,
                 tier TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS auth_sessions (
+                jti TEXT PRIMARY KEY,
+                username TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                source_ip TEXT NOT NULL DEFAULT '127.0.0.1',
+                user_agent TEXT NOT NULL DEFAULT '',
+                revoked_at TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_auth_sessions_username ON auth_sessions(username);
+            CREATE TABLE IF NOT EXISTS auth_state (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
             """
         )
         self._conn.commit()
@@ -914,5 +929,90 @@ class ConsoleStore:
                     tier = excluded.tier
                 """,
                 profile,
+            )
+            self._conn.commit()
+
+    # ── Admin auth sessions and state ────────────────────────────────────
+
+    def create_auth_session(
+        self,
+        jti: str,
+        username: str,
+        expires_at: str,
+        source_ip: str = "127.0.0.1",
+        user_agent: str = "",
+    ) -> dict[str, Any]:
+        created_at = now_iso()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO auth_sessions
+                    (jti, username, created_at, expires_at, source_ip, user_agent)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (jti, username, created_at, expires_at, source_ip, user_agent[:512]),
+            )
+            self._conn.execute(
+                "DELETE FROM auth_sessions WHERE expires_at < ? OR revoked_at IS NOT NULL",
+                (created_at,),
+            )
+            self._conn.commit()
+        return {
+            "jti": jti,
+            "username": username,
+            "created_at": created_at,
+            "expires_at": expires_at,
+            "source_ip": source_ip,
+            "user_agent": user_agent[:512],
+            "revoked_at": None,
+        }
+
+    def get_auth_session(self, jti: str) -> dict[str, Any] | None:
+        with self._lock:
+            return _row(
+                self._conn.execute("SELECT * FROM auth_sessions WHERE jti = ?", (jti,)).fetchone()
+            )
+
+    def revoke_auth_session(self, jti: str) -> bool:
+        with self._lock:
+            cursor = self._conn.execute(
+                "UPDATE auth_sessions SET revoked_at = ? WHERE jti = ? AND revoked_at IS NULL",
+                (now_iso(), jti),
+            )
+            self._conn.commit()
+        return cursor.rowcount > 0
+
+    def revoke_all_auth_sessions(self, username: str | None = None) -> int:
+        with self._lock:
+            if username:
+                cursor = self._conn.execute(
+                    "UPDATE auth_sessions SET revoked_at = ? "
+                    "WHERE username = ? AND revoked_at IS NULL",
+                    (now_iso(), username),
+                )
+            else:
+                cursor = self._conn.execute(
+                    "UPDATE auth_sessions SET revoked_at = ? WHERE revoked_at IS NULL",
+                    (now_iso(),),
+                )
+            self._conn.commit()
+        return cursor.rowcount
+
+    def get_auth_state(self, key: str) -> str | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT value FROM auth_state WHERE key = ?", (key,)
+            ).fetchone()
+        return str(row["value"]) if row is not None else None
+
+    def set_auth_state(self, key: str, value: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO auth_state (key, value, updated_at) VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value = excluded.value, updated_at = excluded.updated_at
+                """,
+                (key, value, now_iso()),
             )
             self._conn.commit()

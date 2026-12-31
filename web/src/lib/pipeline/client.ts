@@ -48,6 +48,12 @@ export function jobArtifactUrl(jobId: string): string {
   return `/api/jobs/${encodeURIComponent(jobId)}/artifact`;
 }
 
+export function jobArtifactFileUrl(jobId: string, relativePath: string): string {
+  const clean = relativePath.replace(/^\/+/, "");
+  const encoded = clean.split("/").map(encodeURIComponent).join("/");
+  return `/api/jobs/${encodeURIComponent(jobId)}/artifact/${encoded}`;
+}
+
 export function jobEventsUrl(jobId: string): string {
   return `/api/jobs/${encodeURIComponent(jobId)}/events`;
 }

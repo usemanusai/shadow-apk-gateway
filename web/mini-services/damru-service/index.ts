@@ -17,6 +17,7 @@
 
 import { createServer, type IncomingMessage, type ServerResponse } from "http";
 import { Server, type Socket } from "socket.io";
+import { internalAuthHeaders, isAuthorizedHeaders } from "../auth";
 
 const PORT = Number(process.env.DAMRU_SOCKET_PORT ?? 17310);
 const REST_PORT = Number(process.env.DAMRU_REST_PORT ?? 17311);
@@ -79,6 +80,18 @@ const io = new Server(httpServer, {
   cors: { origin: "*", methods: ["GET", "POST"] },
   pingTimeout: 60_000,
   pingInterval: 25_000,
+});
+
+io.use(async (socket, next) => {
+  try {
+    if (await isAuthorizedHeaders(socket.handshake.headers)) {
+      next();
+      return;
+    }
+  } catch {
+    /* fall through to rejection */
+  }
+  next(new Error("unauthorized"));
 });
 
 let viewers = 0;
@@ -148,7 +161,10 @@ interface ProfileMeta {
 const profileMeta = new Map<string, ProfileMeta>();
 async function refreshProfiles() {
   try {
-    const res = await fetch(`${GATEWAY_URL}/api/damru/profiles`, { signal: AbortSignal.timeout(2500) });
+    const res = await fetch(`${GATEWAY_URL}/api/damru/profiles`, {
+      headers: internalAuthHeaders(),
+      signal: AbortSignal.timeout(2500),
+    });
     if (!res.ok) return;
     for (const p of (await res.json()) as ProfileMeta[]) profileMeta.set(p.key, p);
   } catch {

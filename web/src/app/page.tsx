@@ -20,6 +20,7 @@ import { PhoneView } from "@/components/shadow/views/PhoneView";
 import { CommandPalette } from "@/components/shadow/CommandPalette";
 import { usePipelineEvents, JobsIndicator } from "@/components/shadow/PipelineToaster";
 import { ActivityCenter } from "@/components/shadow/ActivityCenter";
+import { SessionMenu } from "@/components/shadow/SessionMenu";
 import { AnimatePresence, motion } from "framer-motion";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
@@ -261,6 +262,7 @@ export default function Page() {
           </span>
           <JobsIndicator count={runningCount} live={live} onClick={() => navigate("pipeline")} />
           <div className="ml-auto flex items-center gap-2 font-mono text-[10px] text-zinc-500">
+            <SessionMenu />
             <ActivityCenter
               events={events}
               unread={unread}
