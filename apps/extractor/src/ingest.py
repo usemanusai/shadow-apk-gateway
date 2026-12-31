@@ -11,6 +11,12 @@ import subprocess
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from apps.extractor.src.container import (
+    ContainerInfo,
+    is_container_input,
+    unpack_container,
+)
+from apps.extractor.src.fingerprint import detect_ui_framework, find_launcher_activity
 from packages.core_schema.models.ingest_manifest import ComponentInfo, IngestManifest
 
 
@@ -24,10 +30,11 @@ def ingest_apk(
     apktool_path: str = "apktool",
     force: bool = False,
 ) -> IngestManifest:
-    """Unpack an APK using apktool and generate an IngestManifest.
+    """Unpack an APK-family container using apktool and generate an IngestManifest.
 
     Args:
-        apk_path: Path to the APK file.
+        apk_path: Path to an ``.apk``, ``.apks``, ``.xapk``, ``.apkm`` file or a
+            directory containing a base APK plus split APKs.
         output_dir: Directory where decompiled output will be stored.
         apktool_path: Path to the apktool binary (default: 'apktool' on PATH).
         force: If True, overwrite existing output directory.
@@ -36,7 +43,7 @@ def ingest_apk(
         IngestManifest with all extracted metadata.
 
     Raises:
-        IngestError: If apktool fails or APK is invalid.
+        IngestError: If apktool fails or the container is invalid.
     """
     apk_path = Path(apk_path).resolve()
     output_dir = Path(output_dir).resolve()
@@ -44,22 +51,26 @@ def ingest_apk(
     if not apk_path.exists():
         raise IngestError(f"APK file not found: {apk_path}")
 
-    if not apk_path.suffix.lower() == ".apk":
-        raise IngestError(f"File does not have .apk extension: {apk_path}")
-
-    # Compute SHA-256
-    apk_sha256 = _compute_sha256(apk_path)
+    if not is_container_input(apk_path):
+        raise IngestError(f"Unsupported APK container: {apk_path}")
 
     # Content-addressable output directory
+    if apk_path.is_dir():
+        container_probe = unpack_container(apk_path, output_dir / "_containers" / "dir")
+        apk_sha256 = _compute_sha256(container_probe.base_apk)
+    else:
+        apk_sha256 = _compute_sha256(apk_path)
+
+    container = unpack_container(apk_path, output_dir / "_containers" / apk_sha256)
     decompiled_dir = output_dir / apk_sha256
     if decompiled_dir.exists() and not force:
         # Already decompiled — rebuild manifest from existing output
-        return _build_manifest_from_dir(decompiled_dir, apk_sha256)
+        return _build_manifest_from_dir(decompiled_dir, apk_sha256, container=container)
 
-    # Run apktool
-    _run_apktool(apk_path, decompiled_dir, apktool_path, force)
+    # Run apktool on the base APK
+    _run_apktool(container.base_apk, decompiled_dir, apktool_path, force)
 
-    return _build_manifest_from_dir(decompiled_dir, apk_sha256)
+    return _build_manifest_from_dir(decompiled_dir, apk_sha256, container=container)
 
 
 def ingest_from_decompiled(decompiled_dir: str | Path) -> IngestManifest:
@@ -116,7 +127,11 @@ def _run_apktool(
         )
 
 
-def _build_manifest_from_dir(decompiled_dir: Path, apk_sha256: str) -> IngestManifest:
+def _build_manifest_from_dir(
+    decompiled_dir: Path,
+    apk_sha256: str,
+    container: ContainerInfo | None = None,
+) -> IngestManifest:
     """Scan a decompiled directory and build IngestManifest."""
     # Find smali directories
     smali_dirs = sorted(
@@ -163,7 +178,7 @@ def _build_manifest_from_dir(decompiled_dir: Path, apk_sha256: str) -> IngestMan
             package_name, version_name, version_code, min_sdk, target_sdk, \
                 permissions, uses_permissions, components = _parse_manifest(manifest_path)
 
-    return IngestManifest(
+    manifest = IngestManifest(
         apk_sha256=apk_sha256,
         package_name=package_name,
         version_name=version_name,
@@ -181,7 +196,13 @@ def _build_manifest_from_dir(decompiled_dir: Path, apk_sha256: str) -> IngestMan
         lib_dirs=lib_dirs,
         has_native_libs=bool(lib_dirs),
         native_abis=native_abis,
+        container_type=container.container_type if container else "apk",
+        base_apk_path=str(container.base_apk) if container else None,
+        split_apk_paths=[str(p) for p in container.split_apks] if container else [],
     )
+    manifest.launcher_activity = find_launcher_activity(manifest)
+    manifest.ui_framework = detect_ui_framework(manifest).value
+    return manifest
 
 
 def _parse_manifest(

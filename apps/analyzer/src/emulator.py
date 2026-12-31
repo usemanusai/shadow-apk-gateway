@@ -132,14 +132,70 @@ class EmulatorManager:
 
     def install_apk(self, apk_path: str | Path) -> None:
         """Install an APK on the running emulator."""
-        apk_path = Path(apk_path)
-        if not apk_path.exists():
-            raise EmulatorError(f"APK not found: {apk_path}")
+        self.install_apks([apk_path])
 
+    def install_apks(self, apk_paths: list[str | Path]) -> None:
+        """Install a base APK plus split APKs (``install-multiple`` when > 1)."""
+        paths = [Path(p) for p in apk_paths]
+        if not paths:
+            raise EmulatorError("No APK paths provided")
+        for apk_path in paths:
+            if not apk_path.exists():
+                raise EmulatorError(f"APK not found: {apk_path}")
+
+        if len(paths) == 1:
+            cmd = [
+                self.adb_path, "-s", self._serial, "install", "-r", "-g", str(paths[0]),
+            ]
+            timeout = 120
+        else:
+            cmd = [
+                self.adb_path, "-s", self._serial, "install-multiple", "-r", "-g",
+                *[str(p) for p in paths],
+            ]
+            timeout = 180
+        self._run_cmd(cmd, timeout=timeout)
+
+    def screenshot(self, local_path: str | Path) -> Path:
+        """Capture a PNG screenshot from the emulator to *local_path*."""
+        target = Path(local_path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        cmd = [self.adb_path, "-s", self._serial, "exec-out", "screencap", "-p"]
+        try:
+            result = subprocess.run(cmd, capture_output=True, timeout=30, check=False)
+        except FileNotFoundError:
+            raise EmulatorError(f"Binary not found: {cmd[0]}") from None
+        except subprocess.TimeoutExpired as exc:
+            raise EmulatorError("screencap timed out") from exc
+        if result.returncode != 0:
+            raise EmulatorError(
+                f"screencap failed (exit {result.returncode}): "
+                f"{result.stderr.decode('utf-8', errors='replace')}"
+            )
+        target.write_bytes(result.stdout)
+        return target
+
+    def dump_ui(self) -> str:
+        """Dump the current UI hierarchy XML from the emulator."""
         self._run_cmd(
-            [self.adb_path, "-s", self._serial, "install", "-r", "-g", str(apk_path)],
-            timeout=120,
+            [
+                self.adb_path, "-s", self._serial, "shell", "uiautomator", "dump",
+                "/sdcard/window_dump.xml",
+            ],
+            timeout=30,
         )
+        cmd = [self.adb_path, "-s", self._serial, "exec-out", "cat", "/sdcard/window_dump.xml"]
+        try:
+            result = subprocess.run(cmd, capture_output=True, timeout=30, check=False)
+        except FileNotFoundError:
+            raise EmulatorError(f"Binary not found: {cmd[0]}") from None
+        except subprocess.TimeoutExpired as exc:
+            raise EmulatorError("uiautomator dump read timed out") from exc
+        if result.returncode != 0:
+            raise EmulatorError(
+                f"uiautomator dump read failed (exit {result.returncode})"
+            )
+        return result.stdout.decode("utf-8", errors="replace")
 
     def start_app(self, package_name: str, activity: str = ".MainActivity") -> None:
         """Launch an app on the emulator."""

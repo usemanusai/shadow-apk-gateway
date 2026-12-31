@@ -6,18 +6,25 @@ services:
     volumes:
       - ./output:/app/output
       - ./data:/app/data
+      - ./skills:/app/skills
     environment:
       - PYTHONPATH=/app
       - LOG_LEVEL=info
       - GATEWAY_DATA_DIR=/app/data
+      - GATEWAY_SKILLS_DIR=/app/skills
       - GATEWAY_SESSION_STORE=/app/data/sessions.json
       # Set GATEWAY_API_KEY to enable auth: - GATEWAY_API_KEY=your-secret-key
       # Set GATEWAY_FERNET_KEY for session persistence: - GATEWAY_FERNET_KEY=your-fernet-key
       # Set GATEWAY_WEBHOOK_URL for job notifications: - GATEWAY_WEBHOOK_URL=https://hooks.example.com/apk
+      # Optional vision fallback (OpenProxy Gate 1):
+      # - OPENPROXY_BASE_URL=https://free.zero-api.dev/v1
+      # - OPENPROXY_API_KEY=sk-op-...
+      # - OPENPROXY_VISION_MODEL=auto
     restart: unless-stopped
     profiles:
       - static
       - dynamic
+      - uichat
     healthcheck:
       test: [ "CMD", "curl", "-f", "http://localhost:8080/health" ]
       interval: 30s
@@ -39,6 +46,30 @@ services:
       - dynamic
     depends_on:
       - gateway
+
+  runtime:
+    build: .
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./skills:/app/skills
+    environment:
+      - PYTHONPATH=/app
+      - GATEWAY_SKILLS_DIR=/app/skills
+      - GATEWAY_RUNTIME_DEVICE=${GATEWAY_RUNTIME_DEVICE:-}
+      - OPENPROXY_BASE_URL=${OPENPROXY_BASE_URL:-https://free.zero-api.dev/v1}
+      - OPENPROXY_API_KEY=${OPENPROXY_API_KEY:-}
+      - OPENPROXY_VISION_MODEL=${OPENPROXY_VISION_MODEL:-auto}
+      # Set GATEWAY_API_KEY to protect /v1/* with X-API-Key or Bearer auth
+    command: [ "python", "-m", "apps.runtime.src.cli", "serve-api", "--skills-dir", "/app/skills", "--host", "0.0.0.0", "--port", "8000" ]
+    restart: unless-stopped
+    profiles:
+      - uichat
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:8000/v1/models" ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
 
 volumes:
   output:
