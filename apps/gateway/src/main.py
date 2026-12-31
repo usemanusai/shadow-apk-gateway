@@ -21,6 +21,7 @@ from pydantic import BaseModel
 from apps.analyzer.src.ui_device import DeviceError, create_device
 from apps.gateway.src.audit import AuditLogger
 from apps.gateway.src.auth import AuthMiddleware
+from apps.gateway.src.console.auth import AuthManager
 from apps.gateway.src.console.job_stream import job_event_stream
 from apps.gateway.src.console.router import ConsoleAuthError, ConsoleDeps, build_console_router
 from apps.gateway.src.console.store import ConsoleStore
@@ -192,6 +193,7 @@ _job_manager = _build_job_manager()
 
 _console_data_dir = Path(os.environ.get("GATEWAY_DATA_DIR", "./data"))
 _console_store = ConsoleStore(_console_data_dir / "console.db")
+_auth_manager = AuthManager(_console_store, _console_data_dir)
 
 
 def _persist_catalog(app_id: str) -> None:
@@ -222,6 +224,7 @@ app.include_router(
             store=_console_store,
             data_dir=_console_data_dir,
             skill_registry=_skill_registry,
+            auth_manager=_auth_manager,
         )
     )
 )

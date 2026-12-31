@@ -24,6 +24,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from apps.gateway.src.audit import AuditLogger
+from apps.gateway.src.console import auth as auth_mod
 from apps.gateway.src.console import diff as diff_engine
 from apps.gateway.src.console import dto as dto_mod
 from apps.gateway.src.console import keys as keys_mod
@@ -240,6 +241,7 @@ class ConsoleDeps:
     store: ConsoleStore
     data_dir: Path
     skill_registry: Any = None
+    auth_manager: Any = None
 
 
 def _source_ip(request: Request) -> str:
@@ -326,6 +328,9 @@ class ConsoleService:
     def _env_key(self) -> str:
         return os.environ.get("GATEWAY_API_KEY", "").strip()
 
+    def _auth_manager(self) -> Any:
+        return getattr(self.deps, "auth_manager", None)
+
     def _authorize(
         self,
         request: Request,
@@ -336,6 +341,55 @@ class ConsoleService:
         action_name: str | None = None,
         method: str = "",
     ) -> tuple[keys_mod.AuthContext | None, JSONResponse | None]:
+        if path.startswith("/api/auth/"):
+            return (
+                keys_mod.AuthContext(
+                    presented=True,
+                    env_matched=True,
+                    source_ip=_source_ip(request),
+                    scopes=sorted(keys_mod.VALID_SCOPES),
+                ),
+                None,
+            )
+        auth_manager = self._auth_manager()
+        if (
+            auth_manager is not None
+            and getattr(auth_manager, "auth_required", False)
+        ):
+            session = auth_manager.verify_request(request)
+            if session is not None:
+                return (
+                    keys_mod.AuthContext(
+                        presented=True,
+                        env_matched=True,
+                        source_ip=_source_ip(request),
+                        scopes=sorted(keys_mod.VALID_SCOPES),
+                    ),
+                    None,
+                )
+            auth, error = keys_mod.authorize(
+                self.store,
+                request.headers.get("x-api-key"),
+                scope,
+                self._env_key(),
+                source_ip=_source_ip(request),
+                path=path,
+                app_id=app_id,
+                action_name=action_name,
+                method=method,
+            )
+            if error is not None:
+                status = int(error.pop("status"))
+                return auth, JSONResponse(status_code=status, content=error)
+            if not auth.presented:
+                return auth, JSONResponse(
+                    status_code=401,
+                    content={
+                        "error": "unauthorized",
+                        "detail": "Admin login required. Sign in at /login.",
+                    },
+                )
+            return auth, None
         auth, error = keys_mod.authorize(
             self.store,
             request.headers.get("x-api-key"),
@@ -2617,6 +2671,222 @@ def build_console_router(deps: ConsoleDeps) -> APIRouter:
             raise ConsoleAuthError(denied.status_code, json.loads(denied.body.decode()))
 
     router = APIRouter(prefix="/api", dependencies=[Depends(_read_guard)])
+
+    def _auth_manager() -> Any:
+        return getattr(deps, "auth_manager", None)
+
+    def _auth_error(exc: auth_mod.AuthError) -> JSONResponse:
+        headers = {"Retry-After": str(exc.retry_after)} if exc.retry_after else None
+        return JSONResponse(status_code=exc.status_code, content=exc.to_dict(), headers=headers)
+
+    def _auth_unavailable() -> JSONResponse:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "error": "auth_unavailable",
+                "detail": "Admin authentication is not configured on this gateway.",
+            },
+        )
+
+    def _is_secure_request(request: Request) -> bool:
+        forwarded = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+        return forwarded == "https" or request.url.scheme == "https"
+
+    def _set_session_cookie(
+        response: JSONResponse, token: str, max_age: int, request: Request
+    ) -> None:
+        response.set_cookie(
+            key=auth_mod.SESSION_COOKIE,
+            value=token,
+            max_age=max_age,
+            httponly=True,
+            secure=_is_secure_request(request),
+            samesite="lax",
+            path="/",
+        )
+
+    def _clear_session_cookie(response: JSONResponse, request: Request) -> None:
+        response.delete_cookie(
+            key=auth_mod.SESSION_COOKIE,
+            path="/",
+            httponly=True,
+            secure=_is_secure_request(request),
+            samesite="lax",
+        )
+
+    async def _json_body(request: Request) -> dict[str, Any]:
+        try:
+            body = await request.json()
+        except Exception:
+            return {}
+        return body if isinstance(body, dict) else {}
+
+    def _require_admin(request: Request) -> tuple[dict[str, Any] | None, JSONResponse | None]:
+        manager = _auth_manager()
+        if manager is None:
+            return None, _auth_unavailable()
+        session = manager.verify_request(request)
+        if session is None:
+            return None, JSONResponse(
+                status_code=401,
+                content={"error": "unauthorized", "detail": "Admin login required."},
+            )
+        return session, None
+
+    @router.get("/auth/status")
+    async def auth_status():
+        manager = _auth_manager()
+        if manager is None:
+            return {
+                "initialized": False,
+                "auth_required": False,
+                "totp_enabled": False,
+                "username": "admin",
+                "account": "",
+                "issuer": "Shadow APK Gateway",
+                "setup_required": True,
+            }
+        return manager.status()
+
+    @router.post("/auth/login")
+    async def auth_login(request: Request):
+        manager = _auth_manager()
+        if manager is None:
+            return _auth_unavailable()
+        body = await _json_body(request)
+        try:
+            result = manager.login(
+                str(body.get("username") or ""),
+                str(body.get("password") or ""),
+                str(body.get("totp_code") or body.get("totp") or body.get("code") or ""),
+                source_ip=_source_ip(request),
+                user_agent=request.headers.get("user-agent", ""),
+            )
+        except auth_mod.AuthError as exc:
+            return _auth_error(exc)
+        response = JSONResponse(content=result)
+        _set_session_cookie(response, result["token"], int(result["expires_in"]), request)
+        return response
+
+    @router.post("/auth/logout")
+    async def auth_logout(request: Request):
+        manager = _auth_manager()
+        if manager is not None:
+            manager.logout(manager.token_from_request(request))
+        response = JSONResponse(content={"ok": True})
+        _clear_session_cookie(response, request)
+        return response
+
+    @router.get("/auth/session")
+    async def auth_session(request: Request):
+        manager = _auth_manager()
+        session = manager.verify_request(request) if manager is not None else None
+        if session is None:
+            return {"authenticated": False, "username": None, "role": None, "expires_at": None}
+        return {
+            "authenticated": True,
+            "username": session["username"],
+            "role": session["role"],
+            "expires_at": session["expires_at"],
+        }
+
+    @router.post("/auth/setup/begin")
+    async def auth_setup_begin(request: Request):
+        manager = _auth_manager()
+        if manager is None:
+            return _auth_unavailable()
+        body = await _json_body(request)
+        try:
+            return manager.setup_begin(str(body.get("setup_token") or ""))
+        except auth_mod.AuthError as exc:
+            return _auth_error(exc)
+
+    @router.post("/auth/setup/complete")
+    async def auth_setup_complete(request: Request):
+        manager = _auth_manager()
+        if manager is None:
+            return _auth_unavailable()
+        body = await _json_body(request)
+        try:
+            result = manager.setup_complete(
+                str(body.get("setup_id") or ""),
+                str(body.get("password") or ""),
+                str(body.get("totp_code") or body.get("totp") or body.get("code") or ""),
+                source_ip=_source_ip(request),
+                user_agent=request.headers.get("user-agent", ""),
+            )
+        except auth_mod.AuthError as exc:
+            return _auth_error(exc)
+        response = JSONResponse(content=result)
+        _set_session_cookie(response, result["token"], int(result["expires_in"]), request)
+        return response
+
+    @router.post("/auth/change-password")
+    async def auth_change_password(request: Request):
+        _session, denied = _require_admin(request)
+        if denied is not None:
+            return denied
+        manager = _auth_manager()
+        if manager is None:
+            return _auth_unavailable()
+        body = await _json_body(request)
+        try:
+            result = manager.change_password(
+                str(body.get("current_password") or ""),
+                str(body.get("new_password") or ""),
+                str(body.get("totp_code") or body.get("totp") or body.get("code") or ""),
+            )
+        except auth_mod.AuthError as exc:
+            return _auth_error(exc)
+        response = JSONResponse(content=result)
+        _clear_session_cookie(response, request)
+        return response
+
+    @router.get("/auth/2fa/setup")
+    async def auth_2fa_setup(request: Request):
+        _session, denied = _require_admin(request)
+        if denied is not None:
+            return denied
+        manager = _auth_manager()
+        if manager is None:
+            return _auth_unavailable()
+        try:
+            return manager.two_factor_setup()
+        except auth_mod.AuthError as exc:
+            return _auth_error(exc)
+
+    @router.post("/auth/2fa/rotate")
+    async def auth_2fa_rotate(request: Request):
+        _session, denied = _require_admin(request)
+        if denied is not None:
+            return denied
+        manager = _auth_manager()
+        if manager is None:
+            return _auth_unavailable()
+        body = await _json_body(request)
+        try:
+            return manager.rotate_2fa_begin(
+                str(body.get("totp_code") or body.get("totp") or body.get("code") or "")
+            )
+        except auth_mod.AuthError as exc:
+            return _auth_error(exc)
+
+    @router.post("/auth/2fa/rotate/complete")
+    async def auth_2fa_rotate_complete(request: Request):
+        _session, denied = _require_admin(request)
+        if denied is not None:
+            return denied
+        manager = _auth_manager()
+        if manager is None:
+            return _auth_unavailable()
+        body = await _json_body(request)
+        try:
+            return manager.rotate_2fa_complete(
+                str(body.get("setup_id") or ""),
+                str(body.get("totp_code") or body.get("totp") or body.get("code") or ""),
+            )
+        except auth_mod.AuthError as exc:
+            return _auth_error(exc)
 
     @router.get("/stats")
     async def stats():

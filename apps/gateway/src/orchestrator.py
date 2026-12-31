@@ -620,14 +620,17 @@ class Orchestrator:
 
     def dynamic_analysis_available(self) -> bool:
         """Return True when the host has the tooling required for dynamic analysis."""
-        android_home = os.environ.get("ANDROID_HOME", "")
-        adb = shutil.which("adb") or (
-            str(Path(android_home) / "platform-tools" / "adb") if android_home else None
+        from apps.analyzer.src.ui_device import resolve_adb_path
+
+        adb = resolve_adb_path()
+        adb_ok = Path(adb).is_file() or bool(shutil.which(adb))
+        android_home = os.environ.get("ANDROID_HOME", "") or os.environ.get(
+            "ANDROID_SDK_ROOT", ""
         )
         emulator = shutil.which("emulator") or (
             str(Path(android_home) / "emulator" / "emulator") if android_home else None
         )
-        return bool(adb and Path(adb).exists() and emulator and Path(emulator).exists())
+        return bool(adb_ok and emulator and Path(emulator).exists())
 
     async def _dynamic_analysis(self, job: PipelineJob, manifest: dict) -> list[dict]:
         """Run dynamic analysis (emulator + Frida) and return trace records.

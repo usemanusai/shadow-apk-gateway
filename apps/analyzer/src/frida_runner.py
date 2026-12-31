@@ -166,9 +166,15 @@ class FridaRunner:
 
     @property
     def adb_path(self) -> str:
+        from apps.analyzer.src.ui_device import resolve_adb_path
+
         if self.config.android_home:
-            return str(Path(self.config.android_home) / "platform-tools" / "adb")
-        return "adb"
+            root = Path(self.config.android_home) / "platform-tools"
+            for name in ("adb.exe", "adb"):
+                candidate = root / name
+                if candidate.is_file():
+                    return str(candidate)
+        return resolve_adb_path()
 
     @property
     def mapping(self) -> ObfuscationMapping | None:

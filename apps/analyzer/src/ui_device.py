@@ -35,14 +35,56 @@ class UIDevice(Protocol):
     def push_file(self, local_path: str, remote_path: str) -> None: ...
 
 
+def _adb_binary_names() -> tuple[str, ...]:
+    return ("adb.exe", "adb") if os.name == "nt" else ("adb", "adb.exe")
+
+
 def resolve_adb_path() -> str:
-    """Resolve the adb binary from ANDROID_HOME or PATH."""
-    android_home = os.environ.get("ANDROID_HOME", "")
-    if android_home:
-        candidate = Path(android_home) / "platform-tools" / "adb"
-        if candidate.exists():
-            return str(candidate)
-    return shutil.which("adb") or "adb"
+    """Resolve the adb binary from explicit env vars, the Android SDK, or PATH."""
+    for env_name in ("GATEWAY_ADB_PATH", "ADB_PATH"):
+        configured = os.environ.get(env_name, "").strip()
+        if configured:
+            candidate = Path(configured).expanduser()
+            if candidate.is_file():
+                return str(candidate)
+            resolved = shutil.which(configured)
+            if resolved:
+                return resolved
+
+    sdk_roots: list[Path] = []
+    for env_name in ("ANDROID_HOME", "ANDROID_SDK_ROOT"):
+        root = os.environ.get(env_name, "").strip()
+        if root:
+            sdk_roots.append(Path(root).expanduser())
+    if os.name == "nt":
+        local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+        if local_app_data:
+            sdk_roots.append(Path(local_app_data) / "Android" / "Sdk")
+        user_profile = os.environ.get("USERPROFILE", "").strip()
+        if user_profile:
+            sdk_roots.append(Path(user_profile) / "AppData" / "Local" / "Android" / "Sdk")
+        sdk_roots.append(Path("C:/Android/Sdk"))
+    else:
+        sdk_roots.extend(
+            [
+                Path.home() / "Android" / "Sdk",
+                Path("/usr/lib/android-sdk"),
+                Path("/opt/android-sdk"),
+            ]
+        )
+
+    for root in sdk_roots:
+        for binary_name in _adb_binary_names():
+            candidate = root / "platform-tools" / binary_name
+            if candidate.is_file():
+                return str(candidate)
+
+    for binary_name in _adb_binary_names():
+        resolved = shutil.which(binary_name)
+        if resolved:
+            return resolved
+
+    return "adb"
 
 
 def list_adb_devices(adb_path: str | None = None) -> list[str]:
@@ -103,7 +145,10 @@ class AdbDevice:
         try:
             result = subprocess.run(cmd, capture_output=True, timeout=timeout, check=False)
         except FileNotFoundError:
-            raise DeviceError(f"adb not found: {self.adb_path}") from None
+            raise DeviceError(
+                f"adb not found: {self.adb_path}. "
+                "Set GATEWAY_ADB_PATH or install Android platform-tools."
+            ) from None
         except subprocess.TimeoutExpired as exc:
             raise DeviceError(f"adb command timed out: {' '.join(args)}") from exc
         if result.returncode != 0:
