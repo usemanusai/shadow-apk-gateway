@@ -317,21 +317,13 @@ export class DevicePlane {
   // ── AI-on-phone hooks (called by the engine's wait_ai_response step) ───────
 
   aiDelta(text: string): void {
-    void (async () => {
-      const rt = this.rt();
-      const app = this.state.currentApp;
-      if (app && app !== "com.example.aiassistant") return;
-      rt.agentChatAiDelta(app ?? "com.example.aiassistant", text, this.runId, false);
-    })();
+    const rt = this.rt();
+    rt.agentChatAiDelta(this.state.currentApp ?? "unknown", text, this.runId, false);
   }
 
   aiSettled(): void {
-    void (async () => {
-      const rt = this.rt();
-      const app = this.state.currentApp;
-      if (app && app !== "com.example.aiassistant") return;
-      rt.agentChatAiDelta(app ?? "com.example.aiassistant", "", this.runId, true);
-    })();
+    const rt = this.rt();
+    rt.agentChatAiDelta(this.state.currentApp ?? "unknown", "", this.runId, true);
   }
 
   shellLine(kind: "cmd" | "out" | "err" | "info", text: string): void {
