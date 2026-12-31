@@ -742,7 +742,7 @@ All `/v1/*` routes are also mounted on the gateway itself, so a single process c
 
 ### MCP server
 
-`apk2skill serve-mcp` exposes 8 tools: `list_skills`, `get_skill`, `get_app_state`, `new_chat`, `send_prompt`, `send_prompt_stream`, `stop_generation`, and `get_latest_response`. Transport is stdio by default; pass `--transport http --port 8081` for streamable HTTP.
+`apk2skill serve-mcp` exposes 8 tools: `list_available_apps`, `get_app_state`, `new_chat`, `send_prompt`, `stop_generation`, `get_latest_response`, `select_model`, and `attach_file`. Transport is stdio by default; pass `--transport http --port 8081` for streamable HTTP.
 
 ### Vision fallback (OpenProxy Gate 1)
 
