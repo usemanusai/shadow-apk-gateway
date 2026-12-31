@@ -743,7 +743,7 @@ Auth API endpoints:
 Dynamic UI probing runs against a real ADB device. The deployment includes a clone of the cloud Aether AI Phone:
 
 - **Container** — `shadow-aether-phone` runs `aether-phone:golden` with the cloned data directory `/opt/shadow-aether-phone-data`, privileged binder/KVM access, and ADB published on `127.0.0.1:17356` (model `V2247`, Android 13).
-- **ROM** — `ShadowOS-ROM-v1.zip` and `shadow-os-v1-prod.json` are built from the AetherOS v4 Magisk-module overlay with rebranded `shadow-*` modules, service scripts, and documentation.
+- **ROM** — `ShadowOS-ROM-v1.zip` and `shadow-os-v1-prod.json` are built from the AetherOS v4 Magisk-module overlay with rebranded `shadow-*` modules, service scripts, and documentation. Reproduce with `scripts/build-shadowos-rom.sh [source-rom.zip] [output-dir]`.
 - **Gateway wiring** — `GATEWAY_RUNTIME_DEVICE=127.0.0.1:17356` and `GATEWAY_ADB_PATH=/usr/bin/adb`. `resolve_adb_path()` checks `GATEWAY_ADB_PATH`/`ADB_PATH`, `ANDROID_HOME`/`ANDROID_SDK_ROOT`, `PATH`, and common Windows/Linux SDK locations, so dynamic UI probing no longer fails with “adb not found”.
 
 ### Public deployment
