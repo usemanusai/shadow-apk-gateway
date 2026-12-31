@@ -367,6 +367,14 @@ class ConsoleService:
                     ),
                     None,
                 )
+            if not request.headers.get("x-api-key"):
+                return None, JSONResponse(
+                    status_code=401,
+                    content={
+                        "error": "unauthorized",
+                        "detail": "Admin login required. Sign in at /login.",
+                    },
+                )
             auth, error = keys_mod.authorize(
                 self.store,
                 request.headers.get("x-api-key"),
@@ -381,14 +389,6 @@ class ConsoleService:
             if error is not None:
                 status = int(error.pop("status"))
                 return auth, JSONResponse(status_code=status, content=error)
-            if not auth.presented:
-                return auth, JSONResponse(
-                    status_code=401,
-                    content={
-                        "error": "unauthorized",
-                        "detail": "Admin login required. Sign in at /login.",
-                    },
-                )
             return auth, None
         auth, error = keys_mod.authorize(
             self.store,
