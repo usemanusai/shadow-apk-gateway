@@ -5,6 +5,7 @@
 // any gateway host/port and streams SSE responses without buffering.
 
 import { NextRequest } from "next/server";
+import { authRequired as authRequiredEnv } from "@/lib/auth-mode";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -30,8 +31,11 @@ async function proxy(req: NextRequest, path: string[]): Promise<Response> {
   const search = req.nextUrl.search;
   const target = `${gatewayBase()}/api/${path.map(encodeURIComponent).join("/")}${search}`;
   const isAuthPath = path[0] === "auth";
-  const authRequired = process.env.GATEWAY_AUTH_REQUIRED === "true";
-  if (authRequired && !isAuthPath && !req.cookies.get("shadow_session")?.value) {
+  const authRequired = authRequiredEnv();
+  const hasCookie = Boolean(req.cookies.get("shadow_session")?.value);
+  const hasBearer = (req.headers.get("authorization") ?? "").toLowerCase().startsWith("bearer ");
+  const hasApiKey = Boolean(req.headers.get("x-api-key")?.trim());
+  if (authRequired && !isAuthPath && !hasCookie && !hasBearer && !hasApiKey) {
     return Response.json(
       { error: "unauthorized", detail: "Admin login required. Sign in at /login." },
       { status: 401 },

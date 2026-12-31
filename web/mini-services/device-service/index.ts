@@ -19,6 +19,7 @@
 
 import { createServer, type IncomingMessage, type ServerResponse } from "http";
 import { Server } from "socket.io";
+import { isAuthorizedHeaders } from "../auth";
 import { XMLParser } from "fast-xml-parser";
 import { spawn, spawnSync, type ChildProcess, type ChildProcessWithoutNullStreams } from "child_process";
 import { execFile } from "child_process";
@@ -1508,9 +1509,9 @@ async function opScreencap(): Promise<Buffer> {
 const UI_DUMP_TTL_MS = 5_000;
 let uiDumpCache: { at: number; xml: string } | null = null;
 
-async function opUiDump(): Promise<string> {
+async function opUiDump(force = false): Promise<string> {
   if (!device.serial || device.state !== "online") throw new Error("device not online");
-  if (uiDumpCache && Date.now() - uiDumpCache.at < UI_DUMP_TTL_MS) return uiDumpCache.xml;
+  if (!force && uiDumpCache && Date.now() - uiDumpCache.at < UI_DUMP_TTL_MS) return uiDumpCache.xml;
   let lastErr = "";
   for (let i = 0; i < UI_DUMP_RETRIES; i++) {
     try {
@@ -1641,6 +1642,18 @@ const io = new Server(httpServer, {
   maxHttpBufferSize: 12 * 1024 * 1024,
 });
 
+io.use(async (socket, next) => {
+  try {
+    if (await isAuthorizedHeaders(socket.handshake.headers)) {
+      next();
+      return;
+    }
+  } catch {
+    /* fall through to rejection */
+  }
+  next(new Error("unauthorized"));
+});
+
 io.on("connection", (socket) => {
   socket.emit("device:status", statusSnapshot());
   socket.emit("device:event", { replay: true, events: eventBuffer.slice(-80) });
@@ -1735,7 +1748,8 @@ async function handleRest(req: IncomingMessage, res: ServerResponse): Promise<vo
     return void res.end(png);
   }
   if (path === "/ui-dump") {
-    const xml = await opUiDump();
+    const fresh = ["1", "true", "yes"].includes((url.searchParams.get("fresh") ?? "").toLowerCase());
+    const xml = await opUiDump(fresh);
     return json(res, 200, { xml });
   }
   if (path === "/apk-catalog") {

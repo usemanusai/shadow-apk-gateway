@@ -15,7 +15,7 @@ from typing import Annotated, Literal
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from apps.analyzer.src.ui_device import DeviceError, create_device
@@ -112,8 +112,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Auth middleware — activated only when GATEWAY_API_KEY is set
-app.add_middleware(AuthMiddleware)
+# Auth middleware is installed after the console store/auth manager are built.
 
 # Runtime OpenAI-compatible API (apk2skill) — mounted under /v1
 try:
@@ -194,6 +193,13 @@ _job_manager = _build_job_manager()
 _console_data_dir = Path(os.environ.get("GATEWAY_DATA_DIR", "./data"))
 _console_store = ConsoleStore(_console_data_dir / "console.db")
 _auth_manager = AuthManager(_console_store, _console_data_dir)
+
+# Auth middleware — enforces GATEWAY_AUTH_REQUIRED sessions/keys on legacy routes.
+app.add_middleware(
+    AuthMiddleware,
+    auth_manager=_auth_manager,
+    store=_console_store,
+)
 
 
 def _persist_catalog(app_id: str) -> None:
@@ -641,7 +647,16 @@ async def get_job_artifact_file(job_id: str, file_path: str):
         media_type = "application/json"
     elif suffix in (".txt", ".log"):
         media_type = "text/plain; charset=utf-8"
-    return Response(content=path.read_bytes(), media_type=media_type)
+    return FileResponse(
+        path,
+        media_type=media_type,
+        filename=path.name,
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @app.delete("/jobs/{job_id}")

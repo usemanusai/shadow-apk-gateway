@@ -342,16 +342,6 @@ class ConsoleService:
         action_name: str | None = None,
         method: str = "",
     ) -> tuple[keys_mod.AuthContext | None, JSONResponse | None]:
-        if path.startswith("/api/auth/"):
-            return (
-                keys_mod.AuthContext(
-                    presented=True,
-                    env_matched=True,
-                    source_ip=_source_ip(request),
-                    scopes=sorted(keys_mod.VALID_SCOPES),
-                ),
-                None,
-            )
         auth_manager = self._auth_manager()
         if (
             auth_manager is not None
@@ -406,6 +396,48 @@ class ConsoleService:
             status = int(error.pop("status"))
             return auth, JSONResponse(status_code=status, content=error)
         return auth, None
+
+    def _authenticate_request(self, request: Request) -> JSONResponse | None:
+        """Require a valid admin session or API key without enforcing a scope."""
+        auth_manager = self._auth_manager()
+        auth_required = bool(
+            auth_manager is not None and getattr(auth_manager, "auth_required", False)
+        )
+        if auth_required:
+            if auth_manager is not None and auth_manager.verify_request(request) is not None:
+                return None
+            presented = request.headers.get("x-api-key")
+            if not presented:
+                return JSONResponse(
+                    status_code=401,
+                    content={
+                        "error": "unauthorized",
+                        "detail": "Admin login required. Sign in at /login.",
+                    },
+                )
+            auth = keys_mod.authenticate(
+                self.store, presented, self._env_key(), _source_ip(request)
+            )
+            if not auth.presented or (not auth.env_matched and auth.key is None):
+                return JSONResponse(
+                    status_code=401,
+                    content={"error": "unauthorized", "detail": "Invalid API key"},
+                )
+            return None
+        if self._env_key():
+            presented = request.headers.get("x-api-key")
+            auth = keys_mod.authenticate(
+                self.store, presented, self._env_key(), _source_ip(request)
+            )
+            if not auth.presented or (not auth.env_matched and auth.key is None):
+                return JSONResponse(
+                    status_code=401,
+                    content={
+                        "error": "unauthorized",
+                        "detail": "Missing or invalid X-Api-Key header",
+                    },
+                )
+        return None
 
     def _find_action(self, action_id: str) -> tuple[ActionCatalog, ActionObject] | None:
         for catalog in self.deps.catalogs.values():
@@ -2670,11 +2702,16 @@ def build_console_router(deps: ConsoleDeps) -> APIRouter:
     service = ConsoleService(deps)
 
     async def _read_guard(request: Request) -> None:
-        if request.method not in ("GET", "HEAD"):
+        if request.url.path.startswith("/api/auth/"):
             return
-        _auth, denied = service._authorize(
-            request, "read", request.url.path, method=request.method
-        )
+        if request.method in ("GET", "HEAD"):
+            _auth, denied = service._authorize(
+                request, "read", request.url.path, method=request.method
+            )
+            if denied is not None:
+                raise ConsoleAuthError(denied.status_code, json.loads(denied.body.decode()))
+            return
+        denied = service._authenticate_request(request)
         if denied is not None:
             raise ConsoleAuthError(denied.status_code, json.loads(denied.body.decode()))
 
@@ -2798,6 +2835,25 @@ def build_console_router(deps: ConsoleDeps) -> APIRouter:
             "expires_at": session["expires_at"],
         }
 
+    @router.get("/auth/verify")
+    async def auth_verify(request: Request):
+        manager = _auth_manager()
+        if manager is None or not getattr(manager, "auth_required", False):
+            return {"ok": True}
+        if manager.verify_request(request) is not None:
+            return {"ok": True}
+        presented = request.headers.get("x-api-key")
+        if presented:
+            auth = keys_mod.authenticate(
+                service.store, presented, service._env_key(), _source_ip(request)
+            )
+            if auth.presented and (auth.env_matched or auth.key is not None):
+                return {"ok": True}
+        return JSONResponse(
+            status_code=401,
+            content={"error": "unauthorized", "detail": "Admin login required."},
+        )
+
     @router.post("/auth/setup/begin")
     async def auth_setup_begin(request: Request):
         manager = _auth_manager()
@@ -2865,7 +2921,7 @@ def build_console_router(deps: ConsoleDeps) -> APIRouter:
 
     @router.post("/auth/2fa/rotate")
     async def auth_2fa_rotate(request: Request):
-        _session, denied = _require_admin(request)
+        session, denied = _require_admin(request)
         if denied is not None:
             return denied
         manager = _auth_manager()
@@ -2874,14 +2930,15 @@ def build_console_router(deps: ConsoleDeps) -> APIRouter:
         body = await _json_body(request)
         try:
             return manager.rotate_2fa_begin(
-                str(body.get("totp_code") or body.get("totp") or body.get("code") or "")
+                str(body.get("totp_code") or body.get("totp") or body.get("code") or ""),
+                session_jti=str(session.get("jti") or "") if session else "",
             )
         except auth_mod.AuthError as exc:
             return _auth_error(exc)
 
     @router.post("/auth/2fa/rotate/complete")
     async def auth_2fa_rotate_complete(request: Request):
-        _session, denied = _require_admin(request)
+        session, denied = _require_admin(request)
         if denied is not None:
             return denied
         manager = _auth_manager()
@@ -2892,6 +2949,7 @@ def build_console_router(deps: ConsoleDeps) -> APIRouter:
             return manager.rotate_2fa_complete(
                 str(body.get("setup_id") or ""),
                 str(body.get("totp_code") or body.get("totp") or body.get("code") or ""),
+                session_jti=str(session.get("jti") or "") if session else "",
             )
         except auth_mod.AuthError as exc:
             return _auth_error(exc)
@@ -2996,6 +3054,14 @@ def build_console_router(deps: ConsoleDeps) -> APIRouter:
 
     @router.patch("/apps/{app_id}/sessions/{session_id}")
     async def patch_session(app_id: str, session_id: str, request: Request):
+        _auth, denied = service._authorize(
+            request,
+            "execute",
+            f"/apps/{app_id}/sessions/{session_id}",
+            method="PATCH",
+        )
+        if denied is not None:
+            return denied
         body = await _json_body(request)
         try:
             session = service.patch_session(app_id, session_id, body)
@@ -3006,7 +3072,15 @@ def build_console_router(deps: ConsoleDeps) -> APIRouter:
         return session
 
     @router.delete("/apps/{app_id}/sessions/{session_id}")
-    async def delete_session(app_id: str, session_id: str):
+    async def delete_session(app_id: str, session_id: str, request: Request):
+        _auth, denied = service._authorize(
+            request,
+            "execute",
+            f"/apps/{app_id}/sessions/{session_id}",
+            method="DELETE",
+        )
+        if denied is not None:
+            return denied
         result = service.delete_session(app_id, session_id)
         if result is None:
             return JSONResponse(status_code=404, content={"error": "session_not_found"})
@@ -3108,6 +3182,9 @@ def build_console_router(deps: ConsoleDeps) -> APIRouter:
 
     @router.post("/audit")
     async def add_audit(request: Request):
+        _auth, denied = service._authorize(request, "review", "/api/audit", method="POST")
+        if denied is not None:
+            return denied
         body = await _json_body(request)
         return service.add_audit(body)
 
@@ -3156,11 +3233,17 @@ def build_console_router(deps: ConsoleDeps) -> APIRouter:
 
     @router.post("/keys/verify")
     async def verify_key(request: Request):
+        _auth, denied = service._authorize(request, "admin", "/api/keys/verify", method="POST")
+        if denied is not None:
+            return denied
         body = await _json_body(request)
         return service.verify_key(body)
 
     @router.post("/keys/usage")
     async def meter_key_usage(request: Request):
+        _auth, denied = service._authorize(request, "admin", "/api/keys/usage", method="POST")
+        if denied is not None:
+            return denied
         body = await _json_body(request)
         return service.meter_key_usage(body)
 
@@ -3224,7 +3307,16 @@ def build_console_router(deps: ConsoleDeps) -> APIRouter:
         if path is None or not path.is_file():
             return JSONResponse(status_code=404, content={"error": "artifact_not_found"})
         media_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-        return FileResponse(path, media_type=media_type, filename=path.name)
+        return FileResponse(
+            path,
+            media_type=media_type,
+            filename=path.name,
+            headers={
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "default-src 'none'; sandbox",
+                "Cache-Control": "no-store",
+            },
+        )
 
     @router.get("/skills")
     async def list_skills():
@@ -3253,6 +3345,11 @@ def build_console_router(deps: ConsoleDeps) -> APIRouter:
 
     @router.post("/skills/{skill_id}/verify")
     async def verify_skill(skill_id: str, request: Request):
+        _auth, denied = service._authorize(
+            request, "execute", f"/api/skills/{skill_id}/verify", method="POST"
+        )
+        if denied is not None:
+            return denied
         body = await _json_body(request)
         static_only = bool(body.get("static_only", True))
         device_serial = body.get("device_serial")
@@ -3278,7 +3375,12 @@ def build_console_router(deps: ConsoleDeps) -> APIRouter:
         return Response(content=markdown, media_type="text/markdown")
 
     @router.delete("/jobs/{job_id}")
-    async def cancel_job(job_id: str):
+    async def cancel_job(job_id: str, request: Request):
+        _auth, denied = service._authorize(
+            request, "execute", f"/api/jobs/{job_id}", method="DELETE"
+        )
+        if denied is not None:
+            return denied
         return await service.cancel_job(job_id)
 
     @router.get("/damru/profiles")

@@ -1,7 +1,7 @@
 # Shadow APK Gateway — Multi-stage Docker build
 # Supports both static-only and full dynamic analysis modes
 
-FROM python:3.11-slim AS base
+FROM python:3.11-slim-bookworm AS base
 
 LABEL maintainer="Shadow APK Gateway Team"
 LABEL description="Universal APK-to-Gateway — Extract and serve Android app API endpoints"
@@ -43,6 +43,10 @@ RUN pip install --no-cache-dir \
     "rich>=13.0" \
     "openapi-spec-validator>=0.7.0" \
     "python-multipart>=0.0.9" \
+    "bcrypt>=4.1.0" \
+    "pyotp>=2.9.0" \
+    "qrcode[pil]>=7.4" \
+    "PyJWT>=2.8.0" \
     "uiautomator2>=3.0" \
     "adbutils>=2.0" \
     "Pillow>=10.0" \

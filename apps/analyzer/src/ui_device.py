@@ -197,7 +197,7 @@ class AdbDevice:
             value = str(self._run(["shell", "cmd", "clipboard", "get-text"])).strip()
         except DeviceError:
             return ""
-        if "No shell command implementation" in value:
+        if value.strip() == "No shell command implementation found.":
             return ""
         return value
 

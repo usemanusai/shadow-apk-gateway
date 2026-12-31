@@ -350,3 +350,120 @@ def test_auth_disabled_keeps_console_open(tmp_path, monkeypatch):
         assert client.get("/api/auth/status").json()["auth_required"] is False
     finally:
         store.close()
+
+
+def test_setup_complete_rejects_second_pending_setup(tmp_path, monkeypatch):
+    client, _manager, store, clock = _build_client(tmp_path, monkeypatch)
+    try:
+        first = client.post(
+            "/api/auth/setup/begin", json={"setup_token": "setup-token-for-tests"}
+        ).json()
+        second = client.post(
+            "/api/auth/setup/begin", json={"setup_token": "setup-token-for-tests"}
+        ).json()
+        password = "Str0ng!Passw0rd#2026"  # noqa: S105
+        first_complete = client.post(
+            "/api/auth/setup/complete",
+            json={
+                "setup_id": first["setup_id"],
+                "password": password,
+                "totp_code": pyotp.TOTP(first["secret"]).at(clock.now),
+            },
+        )
+        assert first_complete.status_code == 200, first_complete.text
+        second_complete = client.post(
+            "/api/auth/setup/complete",
+            json={
+                "setup_id": second["setup_id"],
+                "password": password,
+                "totp_code": pyotp.TOTP(second["secret"]).at(clock.now),
+            },
+        )
+        assert second_complete.status_code == 409
+        assert second_complete.json()["error"] == "already_initialized"
+    finally:
+        store.close()
+
+
+def test_2fa_rotation_rejects_superseded_session(tmp_path, monkeypatch):
+    client, manager, store, clock = _build_client(tmp_path, monkeypatch)
+    try:
+        secret, _password = _complete_setup(client, clock)
+        second = manager._issue_session("admin", "127.0.0.1", "second-session")
+        clock.advance(30)
+        begin = client.post(
+            "/api/auth/2fa/rotate",
+            json={"totp_code": pyotp.TOTP(secret).at(clock.now)},
+        )
+        assert begin.status_code == 200, begin.text
+        rotation = begin.json()
+        complete = client.post(
+            "/api/auth/2fa/rotate/complete",
+            headers={"Authorization": f"Bearer {second['token']}"},
+            json={
+                "setup_id": rotation["setup_id"],
+                "totp_code": pyotp.TOTP(rotation["secret"]).at(clock.now),
+            },
+        )
+        assert complete.status_code == 403
+        assert complete.json()["error"] == "session_mismatch"
+    finally:
+        store.close()
+
+
+def test_2fa_setup_does_not_export_enrolled_secret(tmp_path, monkeypatch):
+    client, _manager, store, clock = _build_client(tmp_path, monkeypatch)
+    try:
+        _complete_setup(client, clock)
+        response = client.get("/api/auth/2fa/setup")
+        assert response.status_code == 409
+        assert response.json()["error"] == "already_enrolled"
+        assert "secret" not in response.json()
+    finally:
+        store.close()
+
+
+def test_write_routes_require_auth(tmp_path, monkeypatch):
+    client, _manager, store, clock = _build_client(tmp_path, monkeypatch)
+    try:
+        assert client.post("/api/audit", json={}).status_code == 401
+        assert client.post("/api/keys/verify", json={"key": "bad"}).status_code == 401
+        _complete_setup(client, clock)
+        assert client.post("/api/audit", json={}).status_code == 200
+    finally:
+        store.close()
+
+
+def test_valid_credentials_not_blocked_by_username_failures(tmp_path, monkeypatch):
+    client, manager, store, clock = _build_client(tmp_path, monkeypatch)
+    try:
+        secret, password = _complete_setup(client, clock)
+        client.post("/api/auth/logout")
+        for _ in range(5):
+            with pytest.raises(auth_mod.AuthError):
+                manager.login("admin", "wrong", "000000", source_ip="10.0.0.1")
+        result = manager.login(
+            "admin",
+            password,
+            pyotp.TOTP(secret).at(clock.now),
+            source_ip="10.0.0.2",
+        )
+        assert result["token"]
+    finally:
+        store.close()
+
+
+def test_totp_rejects_non_ascii_digits(tmp_path, monkeypatch):
+    client, _manager, store, clock = _build_client(tmp_path, monkeypatch)
+    try:
+        secret, password = _complete_setup(client, clock)
+        client.post("/api/auth/logout")
+        code = pyotp.TOTP(secret).at(clock.now)
+        arabic = code.translate(str.maketrans("0123456789", "٠١٢٣٤٥٦٧٨٩"))
+        response = client.post(
+            "/api/auth/login",
+            json={"username": "admin", "password": password, "totp_code": arabic},
+        )
+        assert response.status_code == 401
+    finally:
+        store.close()

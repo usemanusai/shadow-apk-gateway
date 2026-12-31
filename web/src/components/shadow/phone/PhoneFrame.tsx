@@ -90,15 +90,20 @@ export function PhoneFrame({
     }
     const x = Math.min(100, Math.max(0, ((e.clientX - rect.left - offsetX) / contentW) * 100));
     const y = Math.min(100, Math.max(0, ((e.clientY - rect.top - offsetY) / contentH) * 100));
-    return { x, y, rect };
+    return { x, y, rect, offsetX, offsetY, contentW, contentH };
   };
 
   /** Pointer gesture → real tap or real swipe on the device. */
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    const { x, y, rect } = mapPointer(e);
+    const { x, y, rect, offsetX, offsetY, contentW, contentH } = mapPointer(e);
     if (onPointerDebug) {
-      // Exact offsets in the rendered canvas space (spec debug contract).
-      onPointerDebug({ canvasX: e.clientX - rect.left, canvasY: e.clientY - rect.top, rectW: rect.width, rectH: rect.height });
+      // Exact offsets in the object-contain content space (spec debug contract).
+      onPointerDebug({
+        canvasX: e.clientX - rect.left - offsetX,
+        canvasY: e.clientY - rect.top - offsetY,
+        rectW: contentW,
+        rectH: contentH,
+      });
     }
     if (!online) return;
     touchState.current = { x, y, t: Date.now(), active: true };

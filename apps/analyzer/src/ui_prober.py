@@ -278,26 +278,47 @@ class UIProber:
                 except Exception:
                     before_clipboard = ""
                 self._tap_node(copy_node)
-                await self._sleep(0.4)
-                after_copy = await self._snapshot(snap_dir, "04b_after_copy", save=False)
-                new_texts = [
-                    (n.text or "").strip()
-                    for n in after_copy.nodes
-                    if (n.text or "").strip()
-                    and (n.text or "").strip() not in before_texts
-                ]
-                verified = any(
-                    token in text.lower()
-                    for text in new_texts
-                    for token in ("copied", "clipboard")
-                )
-                if not verified:
+                deadline = time.monotonic() + self.config.copy_verify_timeout_ms / 1000
+                verified = False
+                while True:
+                    await self._sleep(self.config.poll_interval_ms / 1000)
+                    after_copy = await self._snapshot(snap_dir, "04b_after_copy", save=False)
+                    new_texts = [
+                        (n.text or "").strip()
+                        for n in after_copy.nodes
+                        if (n.text or "").strip()
+                        and (n.text or "").strip() not in before_texts
+                    ]
+                    for text in new_texts:
+                        lower = text.lower()
+                        if any(
+                            negative in lower
+                            for negative in (
+                                "not copied",
+                                "copy failed",
+                                "failed to copy",
+                                "unable to copy",
+                                "couldn't copy",
+                                "could not copy",
+                                "error",
+                                "denied",
+                            )
+                        ):
+                            continue
+                        if "copied" in lower or "clipboard" in lower:
+                            verified = True
+                            break
+                    if verified:
+                        break
                     try:
                         after_clipboard = (self.device.get_clipboard() or "").strip()
                     except Exception:
                         after_clipboard = ""
                     if after_clipboard and after_clipboard != before_clipboard:
                         verified = True
+                        break
+                    if time.monotonic() >= deadline:
+                        break
                 findings.notes.append("copy_verified" if verified else "copy_unverified")
 
         # Probe 5 — stop verification

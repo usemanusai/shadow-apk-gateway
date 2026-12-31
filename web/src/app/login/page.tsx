@@ -30,8 +30,16 @@ type Mode = "login" | "setup";
 function nextPath(): string {
   if (typeof window === "undefined") return "/";
   const value = new URLSearchParams(window.location.search).get("next");
-  if (!value || !value.startsWith("/") || value.startsWith("//")) return "/";
-  return value;
+  if (!value || !value.startsWith("/") || value.startsWith("//") || value.includes("\\")) {
+    return "/";
+  }
+  try {
+    const url = new URL(value, window.location.origin);
+    if (url.origin !== window.location.origin) return "/";
+    return `${url.pathname}${url.search}${url.hash}`;
+  } catch {
+    return "/";
+  }
 }
 
 function formatCountdown(seconds: number): string {

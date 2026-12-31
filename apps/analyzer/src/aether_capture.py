@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -20,11 +21,31 @@ from typing import Any
 
 import httpx
 
+from apps.analyzer.src.ui_device import resolve_adb_path
+
 DEFAULT_MCP_URL = "http://127.0.0.1:8793"
 DEFAULT_STAGING_DIR = Path("/opt/vcloud-skill-artifacts/apk_lab/uploads")
 DEFAULT_FRIDA_SERVER = Path("/root/frida-server-17.7.3")
 DEFAULT_FRIDA_REMOTE = "/data/local/tmp/frida-server"
 DEFAULT_PROXY_PORT = 18891
+
+_PROXY_PORT_LOCK = threading.Lock()
+_PROXY_PORTS_IN_USE: set[int] = set()
+
+
+def _allocate_proxy_port(base: int) -> int:
+    with _PROXY_PORT_LOCK:
+        for offset in range(100):
+            port = base + offset
+            if port not in _PROXY_PORTS_IN_USE:
+                _PROXY_PORTS_IN_USE.add(port)
+                return port
+    raise RuntimeError("No free proxy port available")
+
+
+def _release_proxy_port(port: int) -> None:
+    with _PROXY_PORT_LOCK:
+        _PROXY_PORTS_IN_USE.discard(port)
 
 
 def _load_token() -> str:
@@ -64,6 +85,7 @@ class AetherCaptureResult:
     device_serial: str = ""
     package_name: str = ""
     foreground: str = ""
+    attributed: bool = False
     artifacts: dict[str, str] = field(default_factory=dict)
     steps: list[dict[str, Any]] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
@@ -90,6 +112,7 @@ class AetherCaptureResult:
             "device_serial": self.device_serial,
             "package_name": self.package_name,
             "foreground": self.foreground,
+            "attributed": self.attributed,
             "artifacts": dict(self.artifacts),
             "artifact_relpaths": relpaths,
             "steps": list(self.steps),
@@ -158,6 +181,7 @@ class AetherCapture:
         *,
         launcher_activity: str | None = None,
         device_serial: str | None = None,
+        split_apk_paths: list[str] | None = None,
     ) -> AetherCaptureResult:
         out_dir = Path(output_dir) / "aether_capture"
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -212,166 +236,221 @@ class AetherCapture:
                 result.warnings.append(f"{name}: {str(exc)[:240]}")
                 return None
 
-        await step(
-            "start_session",
-            lambda: self.client.call("android-mcp", "start_session", {"serial": serial}),
-        )
+        session_started = False
+        screen_record_started = False
+        try:
+            started_session = await step(
+                "start_session",
+                lambda: self.client.call("android-mcp", "start_session", {"serial": serial}),
+            )
+            session_started = started_session is not None
 
-        device_info = await step(
-            "device_info",
-            lambda: self.client.call("android-mcp", "device_info", {"serial": serial}),
-        )
-        if device_info:
-            self._write_json(out_dir / "device_info.json", device_info)
-            result.artifacts["device_info"] = str(out_dir / "device_info.json")
+            device_info = await step(
+                "device_info",
+                lambda: self.client.call("android-mcp", "device_info", {"serial": serial}),
+            )
+            if device_info:
+                self._write_json(out_dir / "device_info.json", device_info)
+                result.artifacts["device_info"] = str(out_dir / "device_info.json")
 
-        staged = await self._stage_apk(apk_path, out_dir, result)
-        if staged is None:
-            result.duration_ms = int((time.monotonic() - started) * 1000)
-            self._save_summary(out_dir, result)
-            return result
+            staged = await self._stage_apks(
+                [apk_path, *(split_apk_paths or [])], out_dir, result
+            )
+            if staged is None:
+                return result
 
-        installed = await step(
-            "app_install",
-            lambda: self.client.call(
-                "android-mcp",
+            installed = await step(
                 "app_install",
-                {"apk_path": str(staged), "serial": serial},
-            ),
-        )
-        if installed is None:
-            result.duration_ms = int((time.monotonic() - started) * 1000)
-            self._save_summary(out_dir, result)
-            return result
+                lambda: self._install_apks(serial, staged),
+            )
+            if installed is None:
+                return result
 
-        await step(
-            "app_start",
-            lambda: self._start_app(serial, package_name, launcher_activity),
-        )
-        if self.config.enable_screen_record:
             await step(
-                "screen_record_start",
-                lambda: self.client.call(
-                    "android-mcp",
+                "app_start",
+                lambda: self._start_app(serial, package_name, launcher_activity),
+            )
+            if self.config.enable_screen_record:
+                record_started = await step(
                     "screen_record_start",
-                    {"serial": serial, "seconds": self.config.screen_record_seconds},
+                    lambda: self.client.call(
+                        "android-mcp",
+                        "screen_record_start",
+                        {"serial": serial, "seconds": self.config.screen_record_seconds},
+                    ),
+                )
+                screen_record_started = record_started is not None
+            await asyncio.sleep(self.config.settle_seconds)
+
+            current = await step(
+                "app_current",
+                lambda: self.client.call("android-mcp", "app_current", {"serial": serial}),
+            )
+            if current:
+                result.foreground = str(current.get("foreground") or "")
+                self._write_json(out_dir / "foreground.json", current)
+                result.artifacts["foreground"] = str(out_dir / "foreground.json")
+            if result.foreground:
+                result.attributed = package_name.lower() in result.foreground.lower()
+            if not result.attributed:
+                result.warnings.append(
+                    "Capture attribution warning: foreground "
+                    f"'{result.foreground or 'unknown'}' does not match package '{package_name}'"
+                )
+
+            package_info = await step(
+                "package_info",
+                lambda: self.client.call(
+                    "apkmcp-adb",
+                    "get_package_info",
+                    {"serial": serial, "package": package_name},
                 ),
             )
-        await asyncio.sleep(self.config.settle_seconds)
+            if package_info:
+                result.package_info = package_info
+                self._write_json(out_dir / "package_info.json", package_info)
+                result.artifacts["package_info"] = str(out_dir / "package_info.json")
 
-        current = await step(
-            "app_current",
-            lambda: self.client.call("android-mcp", "app_current", {"serial": serial}),
-        )
-        if current:
-            result.foreground = str(current.get("foreground") or "")
-            self._write_json(out_dir / "foreground.json", current)
-            result.artifacts["foreground"] = str(out_dir / "foreground.json")
-
-        package_info = await step(
-            "package_info",
-            lambda: self.client.call(
-                "apkmcp-adb",
-                "get_package_info",
-                {"serial": serial, "package": package_name},
-            ),
-        )
-        if package_info:
-            result.package_info = package_info
-            self._write_json(out_dir / "package_info.json", package_info)
-            result.artifacts["package_info"] = str(out_dir / "package_info.json")
-
-        ui = await step(
-            "ui_dump",
-            lambda: self.client.call("android-mcp", "ui_dump", {"serial": serial}, timeout=90.0),
-        )
-        if ui and ui.get("xml"):
-            result.ui_xml = str(ui["xml"])
-            (out_dir / "ui_dump.xml").write_text(result.ui_xml, encoding="utf-8")
-            result.artifacts["ui_dump"] = str(out_dir / "ui_dump.xml")
-        else:
-            fallback = await self._ui_dump_fallback(serial)
-            if fallback:
-                result.ui_xml = fallback
-                (out_dir / "ui_dump_compressed.xml").write_text(fallback, encoding="utf-8")
-                result.artifacts["ui_dump"] = str(out_dir / "ui_dump_compressed.xml")
-
-        shot = await step(
-            "screenshot",
-            lambda: self.client.call("android-mcp", "screenshot", {"serial": serial}),
-        )
-        if shot and shot.get("path"):
-            src = Path(str(shot["path"]))
-            if src.is_file():
-                dest = out_dir / "screenshot.png"
-                shutil.copy2(src, dest)
-                result.screenshot_path = str(dest)
-                result.artifacts["screenshot"] = str(dest)
-            self._write_json(out_dir / "screenshot.json", shot)
-
-        logcat = await step(
-            "get_logcat",
-            lambda: self.client.call(
-                "apkmcp-adb",
-                "get_logcat",
-                {"serial": serial, "lines": 500},
-            ),
-        )
-        if logcat and logcat.get("logcat"):
-            result.logcat = str(logcat["logcat"])
-            (out_dir / "logcat.txt").write_text(result.logcat, encoding="utf-8")
-            result.artifacts["logcat"] = str(out_dir / "logcat.txt")
-
-        static = await step(
-            "static_analysis",
-            lambda: self.client.call(
-                "apkmcp-static-analyzer",
-                "full_analysis",
-                {"apk_path": str(staged)},
-            ),
-        )
-        if static:
-            result.static_analysis = static
-            self._write_json(out_dir / "static_analysis.json", static)
-            result.artifacts["static_analysis"] = str(out_dir / "static_analysis.json")
-
-        if self.config.enable_screen_record:
-            await self._finish_screen_record(serial, out_dir, result, step)
-
-        if self.config.enable_frida:
-            await self._capture_frida(serial, package_name, out_dir, result, step)
-
-        if self.config.enable_proxy:
-            await self._capture_proxy(
-                serial, package_name, launcher_activity, out_dir, result, step
+            ui = await step(
+                "ui_dump",
+                lambda: self.client.call(
+                    "android-mcp", "ui_dump", {"serial": serial}, timeout=90.0
+                ),
             )
+            if ui and ui.get("xml"):
+                result.ui_xml = str(ui["xml"])
+                (out_dir / "ui_dump.xml").write_text(result.ui_xml, encoding="utf-8")
+                result.artifacts["ui_dump"] = str(out_dir / "ui_dump.xml")
+            else:
+                fallback = await self._ui_dump_fallback(serial)
+                if fallback:
+                    result.ui_xml = fallback
+                    (out_dir / "ui_dump_compressed.xml").write_text(
+                        fallback, encoding="utf-8"
+                    )
+                    result.artifacts["ui_dump"] = str(out_dir / "ui_dump_compressed.xml")
 
-        await step(
-            "stop_session",
-            lambda: self.client.call("android-mcp", "stop_session", {}),
-        )
+            shot = await step(
+                "screenshot",
+                lambda: self.client.call("android-mcp", "screenshot", {"serial": serial}),
+            )
+            if shot and shot.get("path"):
+                src = Path(str(shot["path"]))
+                if src.is_file():
+                    dest = out_dir / "screenshot.png"
+                    shutil.copy2(src, dest)
+                    result.screenshot_path = str(dest)
+                    result.artifacts["screenshot"] = str(dest)
+                self._write_json(out_dir / "screenshot.json", shot)
 
-        result.ok = bool(result.ui_xml or result.screenshot_path or result.logcat)
-        result.duration_ms = int((time.monotonic() - started) * 1000)
-        self._save_summary(out_dir, result)
-        return result
+            logcat = await step(
+                "get_logcat",
+                lambda: self.client.call(
+                    "apkmcp-adb",
+                    "get_logcat",
+                    {"serial": serial, "lines": 500},
+                ),
+            )
+            if logcat and logcat.get("logcat"):
+                result.logcat = str(logcat["logcat"])
+                (out_dir / "logcat.txt").write_text(result.logcat, encoding="utf-8")
+                result.artifacts["logcat"] = str(out_dir / "logcat.txt")
 
-    async def _stage_apk(
-        self, apk_path: str, out_dir: Path, result: AetherCaptureResult
-    ) -> Path | None:
-        src = Path(apk_path)
-        if not src.is_file():
-            result.warnings.append(f"APK not found for Aether capture: {apk_path}")
-            return None
+            static = await step(
+                "static_analysis",
+                lambda: self.client.call(
+                    "apkmcp-static-analyzer",
+                    "full_analysis",
+                    {"apk_path": str(staged[0])},
+                ),
+            )
+            if static:
+                result.static_analysis = static
+                self._write_json(out_dir / "static_analysis.json", static)
+                result.artifacts["static_analysis"] = str(out_dir / "static_analysis.json")
+
+            if self.config.enable_screen_record:
+                await self._finish_screen_record(serial, out_dir, result, step)
+                screen_record_started = False
+
+            if self.config.enable_frida:
+                await self._capture_frida(serial, package_name, out_dir, result, step)
+
+            if self.config.enable_proxy:
+                await self._capture_proxy(
+                    serial, package_name, launcher_activity, out_dir, result, step
+                )
+
+            await step(
+                "stop_session",
+                lambda: self.client.call("android-mcp", "stop_session", {}),
+            )
+            session_started = False
+
+            result.ok = bool(result.ui_xml or result.screenshot_path or result.logcat)
+            return result
+        finally:
+            if screen_record_started:
+                with contextlib.suppress(Exception):
+                    await self.client.call(
+                        "android-mcp", "screen_record_stop", {"serial": serial}
+                    )
+            if session_started:
+                with contextlib.suppress(Exception):
+                    await self.client.call("android-mcp", "stop_session", {})
+            result.duration_ms = int((time.monotonic() - started) * 1000)
+            self._save_summary(out_dir, result)
+
+    async def _stage_apks(
+        self, apk_paths: list[str], out_dir: Path, result: AetherCaptureResult
+    ) -> list[Path] | None:
+        staged: list[Path] = []
         try:
             self.config.staging_dir.mkdir(parents=True, exist_ok=True)
-            dest = self.config.staging_dir / f"gateway_{uuid.uuid4().hex[:12]}.apk"
-            shutil.copy2(src, dest)
-            result.artifacts["staged_apk"] = str(dest)
-            return dest
+            for index, apk_path in enumerate(apk_paths):
+                src = Path(apk_path)
+                if not src.is_file():
+                    result.warnings.append(f"APK not found for Aether capture: {apk_path}")
+                    return None
+                suffix = src.suffix or ".apk"
+                dest = self.config.staging_dir / f"gateway_{uuid.uuid4().hex[:12]}_{index}{suffix}"
+                shutil.copy2(src, dest)
+                staged.append(dest)
+            if staged:
+                result.artifacts["staged_apk"] = str(staged[0])
+                if len(staged) > 1:
+                    result.artifacts["staged_apks"] = json.dumps([str(p) for p in staged])
+            return staged
         except Exception as exc:
             result.warnings.append(f"APK staging failed: {exc}")
             return None
+
+    async def _install_apks(self, serial: str, staged: list[Path]) -> dict[str, Any]:
+        if len(staged) == 1:
+            return await self.client.call(
+                "android-mcp",
+                "app_install",
+                {"apk_path": str(staged[0]), "serial": serial},
+            )
+        proc = await asyncio.to_thread(
+            subprocess.run,
+            [
+                resolve_adb_path(),
+                "-s",
+                serial,
+                "install-multiple",
+                "-r",
+                *[str(path) for path in staged],
+            ],
+            capture_output=True,
+            text=True,
+            timeout=180,
+            check=False,
+        )
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip()[:300]
+            raise RuntimeError(f"adb install-multiple failed: {detail}")
+        return {"ok": True, "output": proc.stdout.strip()[:300], "apk_count": len(staged)}
 
     async def _start_app(
         self, serial: str, package_name: str, launcher_activity: str | None
@@ -464,7 +543,14 @@ class AetherCapture:
             if not running:
                 await asyncio.to_thread(
                     subprocess.run,
-                    ["adb", "-s", serial, "push", str(binary), self.config.frida_remote_path],
+                    [
+                        resolve_adb_path(),
+                        "-s",
+                        serial,
+                        "push",
+                        str(binary),
+                        self.config.frida_remote_path,
+                    ],
                     capture_output=True,
                     text=True,
                     timeout=60,
@@ -498,21 +584,25 @@ class AetherCapture:
         )
         await asyncio.sleep(1.0)
         dest = out_dir / "screen_record.mp4"
-        proc = await asyncio.to_thread(
-            subprocess.run,
-            [
-                "adb",
-                "-s",
-                serial,
-                "pull",
-                "/sdcard/apklab_rec.mp4",
-                str(dest),
-            ],
-            capture_output=True,
-            text=True,
-            timeout=30,
-            check=False,
-        )
+        try:
+            proc = await asyncio.to_thread(
+                subprocess.run,
+                [
+                    resolve_adb_path(),
+                    "-s",
+                    serial,
+                    "pull",
+                    "/sdcard/apklab_rec.mp4",
+                    str(dest),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+        except Exception as exc:
+            result.warnings.append(f"Screen recording pull failed: {str(exc)[:160]}")
+            return
         if proc.returncode == 0 and dest.is_file() and dest.stat().st_size > 0:
             result.screen_record_path = str(dest)
             result.artifacts["screen_record"] = str(dest)
@@ -600,28 +690,43 @@ class AetherCapture:
         result: AetherCaptureResult,
         step,
     ) -> None:
-        port = self.config.proxy_port
-        started = False
+        port = _allocate_proxy_port(self.config.proxy_port)
+        proxy_name = f"gateway-{uuid.uuid4().hex[:8]}"
+        proxy_started = False
+        reverse_added = False
+        proxy_set = False
         try:
             start_result = await step(
                 "proxy_start",
                 lambda: self.client.call(
                     "yorishiro-proxy",
                     "proxy_start",
-                    {"name": "gateway", "port": port},
+                    {"name": proxy_name, "port": port},
                 ),
             )
-            started = bool(start_result)
-            if not started:
+            proxy_started = bool(start_result)
+            if not proxy_started:
                 return
-            await asyncio.to_thread(
+            reverse_proc = await asyncio.to_thread(
                 subprocess.run,
-                ["adb", "-s", serial, "reverse", f"tcp:{port}", f"tcp:{port}"],
+                [
+                    resolve_adb_path(),
+                    "-s",
+                    serial,
+                    "reverse",
+                    f"tcp:{port}",
+                    f"tcp:{port}",
+                ],
                 capture_output=True,
                 text=True,
                 timeout=15,
                 check=False,
             )
+            reverse_added = reverse_proc.returncode == 0
+            if not reverse_added:
+                detail = (reverse_proc.stderr or reverse_proc.stdout or "").strip()[:160]
+                result.warnings.append(f"Proxy reverse tunnel failed: {detail}")
+                return
             await self.client.call(
                 "android-mcp",
                 "shell_exec",
@@ -630,6 +735,7 @@ class AetherCapture:
                     "command": f"settings put global http_proxy 127.0.0.1:{port}",
                 },
             )
+            proxy_set = True
             await self.client.call(
                 "apkmcp-adb",
                 "force_stop_package",
@@ -653,25 +759,36 @@ class AetherCapture:
         except Exception as exc:
             result.warnings.append(f"Proxy capture: {str(exc)[:200]}")
         finally:
-            with contextlib.suppress(Exception):
-                await self.client.call(
-                    "android-mcp",
-                    "shell_exec",
-                    {"serial": serial, "command": "settings put global http_proxy :0"},
-                )
-            await asyncio.to_thread(
-                subprocess.run,
-                ["adb", "-s", serial, "reverse", "--remove", f"tcp:{port}"],
-                capture_output=True,
-                text=True,
-                timeout=10,
-                check=False,
-            )
-            if started:
+            if proxy_set:
                 with contextlib.suppress(Exception):
                     await self.client.call(
-                        "yorishiro-proxy", "proxy_stop", {"name": "gateway"}
+                        "android-mcp",
+                        "shell_exec",
+                        {"serial": serial, "command": "settings put global http_proxy :0"},
                     )
+            if reverse_added:
+                with contextlib.suppress(Exception):
+                    await asyncio.to_thread(
+                        subprocess.run,
+                        [
+                            resolve_adb_path(),
+                            "-s",
+                            serial,
+                            "reverse",
+                            "--remove",
+                            f"tcp:{port}",
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=10,
+                        check=False,
+                    )
+            if proxy_started:
+                with contextlib.suppress(Exception):
+                    await self.client.call(
+                        "yorishiro-proxy", "proxy_stop", {"name": proxy_name}
+                    )
+            _release_proxy_port(port)
 
     def _save_summary(self, out_dir: Path, result: AetherCaptureResult) -> None:
         self._write_json(out_dir / "aether_capture.json", result.to_dict())

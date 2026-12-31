@@ -43,17 +43,23 @@ The stage resolves the device serial from `device_serial`, `AETHER_DEVICE_SERIAL
 `GATEWAY_RUNTIME_DEVICE`, or the first online ADB device, then runs:
 
 1. `android-mcp/start_session` and `device_info`
-2. APK staging under `/opt/vcloud-skill-artifacts/apk_lab/uploads`
-3. `android-mcp/app_install` and explicit launcher activity start
+2. Base APK plus any split APK staging under `/opt/vcloud-skill-artifacts/apk_lab/uploads`
+3. Complete-set install (`android-mcp/app_install` for a single APK, `adb install-multiple` for splits) and explicit launcher activity start
 4. `screen_record_start` / `screen_record_stop`
-5. `app_current` and `apkmcp-adb/get_package_info`
+5. `app_current` and `apkmcp-adb/get_package_info`; the foreground package is compared with the uploaded package and the result is marked `attributed` or `unattributed` with a warning on mismatch
 6. `android-mcp/ui_dump` with compressed `uiautomator` fallback
 7. `android-mcp/screenshot`
 8. `apkmcp-adb/get_logcat`
 9. `apkmcp-static-analyzer/full_analysis`
 10. `apkmcp-frida` spawn, resume, script load, message receive and detach
-11. `yorishiro-proxy` start, flow query and stop (port `18891`)
+11. `yorishiro-proxy` start, flow query and stop (allocated port from `18891`–`18990`, unique proxy name)
 12. `android-mcp/stop_session`
+
+Optional capture failures are recorded as warnings and never abort UI probing or
+skill compilation. `try/finally` cleanup stops an active screen recording and
+session on early return or cancellation, and proxy cleanup only restores state
+that the capture actually changed. Jobs targeting the same device serial are
+serialized so concurrent uploads cannot interleave device state.
 
 Artifacts are written under `<job output>/aether_capture/`:
 
@@ -75,18 +81,25 @@ The gateway exposes individual artifacts at
   land on the intended device pixels instead of the letterboxed container.
 - `/api/device/action` supports `clipboard_paste` (types host clipboard text
   into the focused field through the device service) and `clipboard_copy`
-  (extracts focused or visible UI text from a live `uiautomator` dump).
+  (extracts focused or visible UI text from a fresh, non-cached `uiautomator`
+  dump while preserving whitespace). Paste and type actions reject text longer
+  than 4000 characters instead of silently truncating it.
 - `PhoneView.tsx` exposes **Paste host clipboard** and **Copy focused text**
-  buttons next to the keyboard sender.
+  buttons next to the keyboard sender, reports the real action result, and
+  preserves host clipboard whitespace.
+- `PhoneFrame.tsx` reports pointer debug coordinates relative to the
+  object-contain content rectangle.
 
 ## Verification
 
-- `pytest -q` in the service venv: 509 passed.
+- `pytest -q` in the service venv: 515 passed.
 - `ruff check` on changed Python files: clean.
 - `npm run typecheck` and `npm run build` in `web/`: clean.
-- Live `both` job on `dev.zeroapi.openproxyai` completed with
+- Live `uichat` job on `dev.zeroapi.openproxyai` completed with
   `aether_capture_ok=true` and produced `device_info`, `package_info`,
   `foreground`, `ui_dump`, `screenshot`, `logcat`, `static_analysis`,
-  `screen_record`, and `frida_messages` artifacts.
+  `screen_record`, and `frida_messages` artifacts. The test APK launches a
+  Firefox custom tab, so the capture correctly reported `attributed=false`
+  with a foreground-mismatch warning.
 - Clone reboot verified root, `magiskd`, Zygisk/Vector logs, and all parity
   props persisted.

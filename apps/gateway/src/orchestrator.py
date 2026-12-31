@@ -214,6 +214,7 @@ class Orchestrator:
         self.on_skill_ready = on_skill_ready
         self._ui_prober_runner = ui_prober_runner
         self.vision_model = vision_model
+        self._device_locks: dict[str, asyncio.Lock] = {}
 
     # ------------------------------------------------------------------
     # Job persistence
@@ -437,17 +438,22 @@ class Orchestrator:
                 await self._emit(job, "stage")
 
                 if not skip_dynamic:
-                    job.stage = PipelineStage.AETHER_CAPTURE
-                    logger.info("[%s] Aether live capture", job.job_id)
-                    await self._aether_capture(job, manifest)
-                    job.progress = base + 0.50 * span
-                    await self._emit(job, "stage")
+                    serial = self._resolve_device_serial(job)
+                    async with contextlib.AsyncExitStack() as stack:
+                        if serial:
+                            job.device_serial = serial
+                            await stack.enter_async_context(self._device_lock(serial))
+                        job.stage = PipelineStage.AETHER_CAPTURE
+                        logger.info("[%s] Aether live capture", job.job_id)
+                        await self._aether_capture(job, manifest)
+                        job.progress = base + 0.50 * span
+                        await self._emit(job, "stage")
 
-                    job.stage = PipelineStage.UI_DYNAMIC_PROBING
-                    logger.info("[%s] UI dynamic probing", job.job_id)
-                    dynamic_findings = await self._ui_dynamic_probing(
-                        job, manifest, static_candidates
-                    )
+                        job.stage = PipelineStage.UI_DYNAMIC_PROBING
+                        logger.info("[%s] UI dynamic probing", job.job_id)
+                        dynamic_findings = await self._ui_dynamic_probing(
+                            job, manifest, static_candidates
+                        )
                 job.progress = base + 0.65 * span
                 await self._emit(job, "stage")
 
@@ -494,29 +500,50 @@ class Orchestrator:
         candidates_path.write_text(candidates.model_dump_json(indent=2), encoding="utf-8")
         return candidates
 
-    async def _aether_capture(self, job: PipelineJob, manifest: dict):
-        """Run the live Aether AI Phone capture stack for an uploaded APK."""
-        from apps.analyzer.src.aether_capture import AetherCapture, AetherCaptureConfig
+    def _resolve_device_serial(self, job: PipelineJob) -> str | None:
         from apps.analyzer.src.ui_device import default_serial
 
-        serial = (
+        return (
             job.device_serial
             or os.environ.get("AETHER_DEVICE_SERIAL", "").strip()
             or os.environ.get("GATEWAY_RUNTIME_DEVICE", "").strip()
             or default_serial()
         )
+
+    def _device_lock(self, serial: str) -> asyncio.Lock:
+        lock = self._device_locks.get(serial)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._device_locks[serial] = lock
+        return lock
+
+    async def _aether_capture(self, job: PipelineJob, manifest: dict):
+        """Run the live Aether AI Phone capture stack for an uploaded APK."""
+        from apps.analyzer.src.aether_capture import AetherCapture, AetherCaptureConfig
+
+        serial = self._resolve_device_serial(job)
         if not serial:
             job.warnings.append("Aether capture skipped: no live Android device available")
             return None
         job.device_serial = serial
         capture = AetherCapture(AetherCaptureConfig(device_serial=serial))
-        result = await capture.run(
-            job.apk_path,
-            manifest.get("package_name", "unknown"),
-            job.output_dir,
-            launcher_activity=manifest.get("launcher_activity"),
-            device_serial=serial,
-        )
+        base_apk = manifest.get("base_apk_path") or job.apk_path
+        split_apks = list(manifest.get("split_apk_paths") or [])
+        try:
+            result = await capture.run(
+                base_apk,
+                manifest.get("package_name", "unknown"),
+                job.output_dir,
+                launcher_activity=manifest.get("launcher_activity"),
+                device_serial=serial,
+                split_apk_paths=split_apks,
+            )
+        except Exception as exc:
+            logger.warning("[%s] Aether capture failed: %s", job.job_id, exc)
+            job.warnings.append(f"Aether capture failed: {str(exc)[:240]}")
+            job.aether_capture_ok = False
+            job.aether_capture = {"ok": False, "error": str(exc)[:300]}
+            return None
         job.aether_capture = result.to_dict()
         job.aether_capture_ok = bool(result.ok)
         job.aether_capture_path = str(
@@ -536,14 +563,7 @@ class Orchestrator:
 
         manifest_obj = IngestManifest.model_validate(manifest)
 
-        from apps.analyzer.src.ui_device import default_serial
-
-        serial = (
-            job.device_serial
-            or os.environ.get("AETHER_DEVICE_SERIAL", "").strip()
-            or os.environ.get("GATEWAY_RUNTIME_DEVICE", "").strip()
-            or default_serial()
-        )
+        serial = self._resolve_device_serial(job)
         if serial:
             job.device_serial = serial
             from apps.analyzer.src.ui_device import AdbDevice

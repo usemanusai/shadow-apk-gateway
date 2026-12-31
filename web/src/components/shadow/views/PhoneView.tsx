@@ -188,12 +188,20 @@ export function PhoneView({ onNavigate }: { onNavigate?: (view: string) => void 
     setBusy("paste");
     try {
       const hostText = await navigator.clipboard.readText().catch(() => "");
-      const text = (hostText || kbd).trim();
+      const text = hostText || kbd;
       if (!text) {
         setClipboardMsg("host clipboard is empty");
         return;
       }
-      await act({ type: "clipboard_paste", text });
+      if (text.length > 4000) {
+        setClipboardMsg("clipboard text exceeds 4000 characters");
+        return;
+      }
+      const result = await act({ type: "clipboard_paste", text });
+      if (!result.ok) {
+        setClipboardMsg(result.error ?? "paste failed");
+        return;
+      }
       setClipboardMsg(`pasted ${text.length} chars to phone`);
     } catch (err) {
       setClipboardMsg(err instanceof Error ? err.message : "paste failed");

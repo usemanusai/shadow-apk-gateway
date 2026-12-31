@@ -9,6 +9,7 @@
 //   presence:count     → connected viewers (watching live)
 import { createServer } from "http";
 import { Server } from "socket.io";
+import { internalAuthHeaders, isAuthorizedHeaders } from "../auth";
 
 const NEXT_API = process.env.PIPELINE_NEXT_API ?? "http://127.0.0.1:17321/api/jobs";
 const PORT = Number(process.env.PIPELINE_PORT ?? 17303);
@@ -46,13 +47,28 @@ const io = new Server(httpServer, {
   pingInterval: 25_000,
 });
 
+io.use(async (socket, next) => {
+  try {
+    if (await isAuthorizedHeaders(socket.handshake.headers)) {
+      next();
+      return;
+    }
+  } catch {
+    /* fall through to rejection */
+  }
+  next(new Error("unauthorized"));
+});
+
 // ── state ────────────────────────────────────────────────────────────────────
 let lastSnapshot: string = "";
 const jobProgressMemo = new Map<string, { progress: number; status: string; logCount: number; stage: string }>();
 
 async function fetchJobs(): Promise<Job[]> {
   try {
-    const res = await fetch(NEXT_API, { headers: { "x-shadow-ws": "ticker" }, signal: AbortSignal.timeout(4000) });
+    const res = await fetch(NEXT_API, {
+      headers: { "x-shadow-ws": "ticker", ...internalAuthHeaders() },
+      signal: AbortSignal.timeout(4000),
+    });
     if (!res.ok) return [];
     return (await res.json()) as Job[];
   } catch {

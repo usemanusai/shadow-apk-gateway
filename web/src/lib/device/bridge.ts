@@ -111,8 +111,8 @@ export const deviceBridge = {
     if (!res.ok) throw new Error(`screencap failed (${res.status})`);
     return Buffer.from(await res.arrayBuffer());
   },
-  async uiDump(): Promise<string> {
-    const body = await call<{ xml: string }>("/ui-dump", undefined, 60_000);
+  async uiDump(fresh = false): Promise<string> {
+    const body = await call<{ xml: string }>(fresh ? "/ui-dump?fresh=1" : "/ui-dump", undefined, 60_000);
     return body.xml;
   },
   async find(q: { text?: string; desc?: string; id?: string; contains?: boolean }): Promise<{ found: boolean; matches: Array<{ node: { text: string; desc: string; res: string; cls: string; bounds: number[] }; cx: number; cy: number }> }> {

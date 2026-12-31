@@ -148,13 +148,17 @@ export function DocsView() {
           </div>
           <div className="space-y-3 text-xs leading-relaxed text-muted-foreground">
             <p>
-              The gateway enforces the login when <code className="font-mono text-emerald-300">GATEWAY_AUTH_REQUIRED=true</code>. Passwords use bcrypt;
-              legacy SHA-256 Aether hashes are accepted and upgraded on rotation. TOTP verification allows a ±1 step clock window and rejects replayed codes.
-              Login attempts are rate-limited per IP and per username.
+              The gateway enforces the login when <code className="font-mono text-emerald-300">GATEWAY_AUTH_REQUIRED</code> is truthy
+              (<code className="font-mono text-emerald-300">1/true/yes/on</code>). Passwords use bcrypt; legacy SHA-256 Aether hashes are accepted and
+              upgraded on rotation. TOTP verification allows a ±1 step clock window and rejects replayed codes. Login attempts are rate-limited per IP
+              and tracked per username without blocking valid credentials. Every console route except <code className="font-mono text-emerald-300">/api/auth/*</code>
+              requires a session or API key, and legacy <code className="font-mono text-emerald-300">/apps/*</code>, <code className="font-mono text-emerald-300">/jobs/*</code>,
+              <code className="font-mono text-emerald-300">/skills/*</code> and <code className="font-mono text-emerald-300">/v1/*</code> routes enforce the same login.
             </p>
             <p>
               First-run setup uses <code className="font-mono text-emerald-300">GATEWAY_SETUP_TOKEN</code> (or <code className="font-mono text-emerald-300">data/setup_token.txt</code>)
-              to enroll Google Authenticator and set the admin password. The header session menu exposes change password, 2FA enrollment, 2FA rotation and sign out.
+              to enroll Google Authenticator and set the admin password. The header session menu exposes change password, 2FA rotation and sign out.
+              The live TOTP secret is never exported after enrollment; rotation is bound to the initiating session and credential generation.
             </p>
             <p>
               To reuse the Aether AI Phone admin entry, point <code className="font-mono text-emerald-300">GATEWAY_AUTH_CONFIG</code> at a copy of its

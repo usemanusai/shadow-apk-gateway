@@ -48,7 +48,7 @@ PASSWORD_MIN_LENGTH = 12
 LOGIN_MAX_ATTEMPTS = 5
 LOGIN_WINDOW_SECONDS = 300
 TOTP_INTERVAL = 30
-TOTP_CODE_RE = re.compile(r"^\d{6}$")
+TOTP_CODE_RE = re.compile(r"^[0-9]{6}$")
 SHA256_HASH_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 BCRYPT_PREFIXES = ("$2a$", "$2b$", "$2y$")
 
@@ -160,7 +160,9 @@ class AuthManager:
         self._limiter = LoginRateLimiter()
         self._pending_setups: dict[str, dict[str, Any]] = {}
         self._pending_rotations: dict[str, dict[str, Any]] = {}
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+        if not os.environ.get("GATEWAY_SETUP_TOKEN", "").strip() and self._load_config() is None:
+            self._setup_token()
 
     # ── Configuration and secrets ────────────────────────────────────────
 
@@ -238,6 +240,13 @@ class AuthManager:
             os.chmod(token_path, 0o600)
         return value
 
+    @staticmethod
+    def _credential_generation(config: dict[str, Any] | None) -> str:
+        if not config:
+            return ""
+        material = f"{config['password_hash']}:{config['totp_secret']}".encode()
+        return hashlib.sha256(material).hexdigest()[:24]
+
     # ── Status and verification helpers ──────────────────────────────────
 
     def status(self) -> dict[str, Any]:
@@ -288,10 +297,11 @@ class AuthManager:
             if hmac.compare_digest(totp.at(candidate_time), clean):
                 step = int(candidate_time // TOTP_INTERVAL)
                 if consume:
-                    last_step = int(self.store.get_auth_state("last_totp_step") or 0)
-                    if step <= last_step:
-                        return False
-                    self.store.set_auth_state("last_totp_step", str(step))
+                    with self._lock:
+                        last_step = int(self.store.get_auth_state("last_totp_step") or 0)
+                        if step <= last_step:
+                            return False
+                        self.store.set_auth_state("last_totp_step", str(step))
                 return True
         return False
 
@@ -305,7 +315,7 @@ class AuthManager:
             )
         classes = sum(
             1
-            for pattern in (r"[a-z]", r"[A-Z]", r"\d", r"[^A-Za-z0-9]")
+            for pattern in (r"[a-z]", r"[A-Z]", r"[0-9]", r"[^A-Za-z0-9]")
             if re.search(pattern, password)
         )
         if classes < 3:
@@ -328,6 +338,7 @@ class AuthManager:
             "exp": expires,
             "jti": jti,
             "iss": SESSION_ISSUER,
+            "cred": self._credential_generation(self._load_config()),
         }
         token = jwt.encode(payload, self._session_secret, algorithm="HS256")
         expires_at = datetime.fromtimestamp(expires, UTC).strftime("%Y-%m-%dT%H:%M:%S.") + "000Z"
@@ -352,6 +363,11 @@ class AuthManager:
             )
         except jwt.PyJWTError:
             return None
+        config = self._load_config()
+        if config is not None:
+            expected_cred = self._credential_generation(config)
+            if str(payload.get("cred") or "") != expected_cred:
+                return None
         jti = str(payload.get("jti") or "")
         if not jti:
             return None
@@ -424,18 +440,19 @@ class AuthManager:
         normalized_user = str(username or "").strip().lower()
         ip_key = f"ip:{source_ip}"
         user_key = f"user:{normalized_user or 'unknown'}"
-        for key in (ip_key, user_key):
-            wait = self._limiter.retry_after(key)
-            if wait > 0:
-                raise AuthError(
-                    429,
-                    "rate_limited",
-                    f"Too many login attempts. Try again in {wait} seconds.",
-                    retry_after=wait,
-                )
+        wait = self._limiter.retry_after(ip_key)
+        if wait > 0:
+            raise AuthError(
+                429,
+                "rate_limited",
+                f"Too many login attempts. Try again in {wait} seconds.",
+                retry_after=wait,
+            )
         valid_user = normalized_user in self._valid_usernames(config)
         password_ok = self._verify_password(password, config)
-        totp_ok = self._verify_totp(totp_code, config["totp_secret"], consume=True)
+        totp_ok = False
+        if valid_user and password_ok:
+            totp_ok = self._verify_totp(totp_code, config["totp_secret"], consume=True)
         if not (valid_user and password_ok and totp_ok):
             self._limiter.record_failure(ip_key)
             self._limiter.record_failure(user_key)
@@ -468,6 +485,8 @@ class AuthManager:
         )
         uri = pyotp.TOTP(secret).provisioning_uri(name=account, issuer_name=issuer)
         with self._lock:
+            if self._load_config() is not None:
+                raise AuthError(409, "already_initialized", "Admin account is already initialized.")
             self._pending_setups[setup_id] = {
                 "secret": secret,
                 "issuer": issuer,
@@ -494,32 +513,34 @@ class AuthManager:
         user_agent: str = "",
     ) -> dict[str, Any]:
         with self._lock:
+            if self._load_config() is not None:
+                raise AuthError(409, "already_initialized", "Admin account is already initialized.")
             pending = self._pending_setups.get(setup_id)
-        if pending is None or pending["expires"] < time.time():
-            raise AuthError(400, "setup_expired", "Setup session expired. Start setup again.")
-        self._validate_password(password)
-        if not self._verify_totp(totp_code, pending["secret"], consume=False):
-            raise AuthError(401, "invalid_totp", "Invalid Google Authenticator code.")
-        password_hash = bcrypt.hashpw(
-            password.encode("utf-8"), bcrypt.gensalt(rounds=12)
-        ).decode("utf-8")
-        config = {
-            "username": "admin",
-            "account": pending["account"],
-            "issuer": pending["issuer"],
-            "password_hash": password_hash,
-            "admin_password_hash": password_hash,
-            "totp_secret": pending["secret"],
-            "secret": pending["secret"],
-            "hash_scheme": "bcrypt",
-            "created_at": time.time(),
-            "rotated_at": _now_iso(),
-        }
-        self._write_config(config)
-        with self._lock:
-            self._pending_setups.pop(setup_id, None)
-        self.store.revoke_all_auth_sessions()
-        return self._issue_session("admin", source_ip, user_agent)
+            if pending is None or pending["expires"] < time.time():
+                raise AuthError(400, "setup_expired", "Setup session expired. Start setup again.")
+            self._validate_password(password)
+            if not self._verify_totp(totp_code, pending["secret"], consume=False):
+                raise AuthError(401, "invalid_totp", "Invalid Google Authenticator code.")
+            password_hash = bcrypt.hashpw(
+                password.encode("utf-8"), bcrypt.gensalt(rounds=12)
+            ).decode("utf-8")
+            config = {
+                "username": "admin",
+                "account": pending["account"],
+                "issuer": pending["issuer"],
+                "password_hash": password_hash,
+                "admin_password_hash": password_hash,
+                "totp_secret": pending["secret"],
+                "secret": pending["secret"],
+                "hash_scheme": "bcrypt",
+                "created_at": time.time(),
+                "rotated_at": _now_iso(),
+            }
+            self._write_config(config)
+            self._pending_setups.clear()
+            self._pending_rotations.clear()
+            self.store.revoke_all_auth_sessions()
+            return self._issue_session("admin", source_ip, user_agent)
 
     # ── Password and 2FA rotation ────────────────────────────────────────
 
@@ -554,28 +575,23 @@ class AuthManager:
                 "rotated_at": _now_iso(),
             }
         )
-        self._write_config(raw)
         self.store.revoke_all_auth_sessions(config["username"])
+        with self._lock:
+            self._pending_rotations.clear()
+            self._write_config(raw)
         return {"ok": True, "relogin_required": True}
 
     def two_factor_setup(self) -> dict[str, Any]:
         config = self._load_config()
         if config is None:
             raise AuthError(503, "auth_not_initialized", "Admin account is not initialized.")
-        uri = pyotp.TOTP(config["totp_secret"]).provisioning_uri(
-            name=config["account"],
-            issuer_name=config["issuer"],
+        raise AuthError(
+            409,
+            "already_enrolled",
+            "2FA is already enrolled. Use Rotate 2FA to generate a new secret.",
         )
-        return {
-            "secret": config["totp_secret"],
-            "provisioning_uri": uri,
-            "qr_code_data_url": _qr_data_url(uri),
-            "issuer": config["issuer"],
-            "account": config["account"],
-            "instructions": "Scan with Google Authenticator or enter the secret manually.",
-        }
 
-    def rotate_2fa_begin(self, totp_code: str) -> dict[str, Any]:
+    def rotate_2fa_begin(self, totp_code: str, session_jti: str = "") -> dict[str, Any]:
         config = self._load_config()
         if config is None:
             raise AuthError(503, "auth_not_initialized", "Admin account is not initialized.")
@@ -588,9 +604,12 @@ class AuthManager:
             issuer_name=config["issuer"],
         )
         with self._lock:
+            self._pending_rotations.clear()
             self._pending_rotations[setup_id] = {
                 "secret": secret,
                 "expires": time.time() + SETUP_TTL,
+                "session_jti": session_jti,
+                "credential_generation": self._credential_generation(config),
             }
         return {
             "setup_id": setup_id,
@@ -602,32 +621,46 @@ class AuthManager:
             "expires_in": SETUP_TTL,
         }
 
-    def rotate_2fa_complete(self, setup_id: str, totp_code: str) -> dict[str, Any]:
+    def rotate_2fa_complete(
+        self, setup_id: str, totp_code: str, session_jti: str = ""
+    ) -> dict[str, Any]:
         config = self._load_config()
         if config is None:
             raise AuthError(503, "auth_not_initialized", "Admin account is not initialized.")
         with self._lock:
             pending = self._pending_rotations.get(setup_id)
-        if pending is None or pending["expires"] < time.time():
-            raise AuthError(400, "setup_expired", "2FA rotation expired. Start again.")
-        if not self._verify_totp(totp_code, pending["secret"], consume=False):
-            raise AuthError(401, "invalid_totp", "Invalid Google Authenticator code.")
-        raw = dict(config["raw"])
-        raw.update(
-            {
-                "username": config["username"],
-                "account": config["account"],
-                "issuer": config["issuer"],
-                "password_hash": config["password_hash"],
-                "admin_password_hash": config["password_hash"],
-                "totp_secret": pending["secret"],
-                "secret": pending["secret"],
-                "hash_scheme": config["hash_scheme"],
-                "rotated_at": _now_iso(),
-            }
-        )
-        self._write_config(raw)
-        with self._lock:
-            self._pending_rotations.pop(setup_id, None)
-        self.store.revoke_all_auth_sessions(config["username"])
+            if pending is None or pending["expires"] < time.time():
+                raise AuthError(400, "setup_expired", "2FA rotation expired. Start again.")
+            pending_jti = str(pending.get("session_jti") or "")
+            if pending_jti and session_jti and pending_jti != session_jti:
+                raise AuthError(
+                    403,
+                    "session_mismatch",
+                    "2FA rotation was started by a different admin session.",
+                )
+            if pending.get("credential_generation") != self._credential_generation(config):
+                raise AuthError(
+                    409,
+                    "credentials_changed",
+                    "Admin credentials changed after this rotation started. Start again.",
+                )
+            if not self._verify_totp(totp_code, pending["secret"], consume=False):
+                raise AuthError(401, "invalid_totp", "Invalid Google Authenticator code.")
+            raw = dict(config["raw"])
+            raw.update(
+                {
+                    "username": config["username"],
+                    "account": config["account"],
+                    "issuer": config["issuer"],
+                    "password_hash": config["password_hash"],
+                    "admin_password_hash": config["password_hash"],
+                    "totp_secret": pending["secret"],
+                    "secret": pending["secret"],
+                    "hash_scheme": config["hash_scheme"],
+                    "rotated_at": _now_iso(),
+                }
+            )
+            self._write_config(raw)
+            self._pending_rotations.clear()
+            self.store.revoke_all_auth_sessions(config["username"])
         return {"ok": True, "relogin_required": True}

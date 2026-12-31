@@ -7,7 +7,6 @@ import {
   KeyRound,
   Loader2,
   LogOut,
-  QrCode,
   RefreshCw,
   ShieldCheck,
   UserRound,
@@ -37,10 +36,9 @@ import {
   type AuthSession,
   type AuthStatus,
   type SetupBeginResult,
-  type TwoFactorSetup,
 } from "@/lib/auth/client";
 
-type DialogKind = "password" | "2fa-setup" | "2fa-rotate" | null;
+type DialogKind = "password" | "2fa-rotate" | null;
 
 export function SessionMenu() {
   const [status, setStatus] = useState<AuthStatus | null>(null);
@@ -55,7 +53,6 @@ export function SessionMenu() {
   const [confirmPassword, setConfirmPassword] = useState("");
   const [totpCode, setTotpCode] = useState("");
 
-  const [twoFactor, setTwoFactor] = useState<TwoFactorSetup | null>(null);
   const [rotation, setRotation] = useState<SetupBeginResult | null>(null);
   const [rotationCode, setRotationCode] = useState("");
   const [copied, setCopied] = useState(false);
@@ -91,31 +88,17 @@ export function SessionMenu() {
     setNewPassword("");
     setConfirmPassword("");
     setTotpCode("");
-    setTwoFactor(null);
     setRotation(null);
     setRotationCode("");
     setCopied(false);
-  }, []);
-
-  const loadTwoFactorSetup = useCallback(async () => {
-    setError(null);
-    setBusy(true);
-    try {
-      setTwoFactor(await authClient.twoFactorSetup());
-    } catch (err) {
-      setError(err instanceof AuthClientError ? err.message : "Could not load 2FA details.");
-    } finally {
-      setBusy(false);
-    }
   }, []);
 
   const openDialog = useCallback(
     (kind: DialogKind) => {
       resetDialogState();
       setDialog(kind);
-      if (kind === "2fa-setup") void loadTwoFactorSetup();
     },
-    [loadTwoFactorSetup, resetDialogState],
+    [resetDialogState],
   );
 
   const handleLogout = useCallback(async () => {
@@ -243,9 +226,6 @@ export function SessionMenu() {
           <DropdownMenuItem onClick={() => openDialog("password")} className="gap-2 text-xs">
             <KeyRound className="h-3.5 w-3.5" /> Change password
           </DropdownMenuItem>
-          <DropdownMenuItem onClick={() => openDialog("2fa-setup")} className="gap-2 text-xs">
-            <QrCode className="h-3.5 w-3.5" /> 2FA enrollment
-          </DropdownMenuItem>
           <DropdownMenuItem onClick={() => openDialog("2fa-rotate")} className="gap-2 text-xs">
             <RefreshCw className="h-3.5 w-3.5" /> Rotate 2FA
           </DropdownMenuItem>
@@ -329,65 +309,6 @@ export function SessionMenu() {
               </Button>
             </DialogFooter>
           </form>
-        </DialogContent>
-      </Dialog>
-
-      <Dialog open={dialog === "2fa-setup"} onOpenChange={(open) => !open && setDialog(null)}>
-        <DialogContent className="border-zinc-800 bg-card sm:max-w-md">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 text-sm">
-              <QrCode className="h-4 w-4 text-emerald-400" /> Google Authenticator enrollment
-            </DialogTitle>
-            <DialogDescription className="text-xs text-muted-foreground">
-              {twoFactor?.instructions ?? "Scan this QR code or enter the secret manually."}
-            </DialogDescription>
-          </DialogHeader>
-          {busy && !twoFactor ? (
-            <div className="flex items-center justify-center py-8 text-sm text-muted-foreground">
-              <Loader2 className="mr-2 h-4 w-4 animate-spin" /> Loading enrollment…
-            </div>
-          ) : twoFactor ? (
-            <div className="space-y-4">
-              <div className="flex flex-col items-center gap-3 sm:flex-row sm:items-start">
-                {twoFactor.qr_code_data_url ? (
-                  <img
-                    src={twoFactor.qr_code_data_url}
-                    alt="Google Authenticator QR code"
-                    className="h-40 w-40 rounded-lg border border-emerald-500/20 bg-white p-2"
-                  />
-                ) : null}
-                <div className="min-w-0 flex-1 space-y-2 text-xs text-muted-foreground">
-                  <p>
-                    Account: <span className="font-mono text-zinc-200">{twoFactor.account}</span>
-                    <br />
-                    Issuer: <span className="font-mono text-zinc-200">{twoFactor.issuer}</span>
-                  </p>
-                  <div className="flex items-center gap-2">
-                    <code className="min-w-0 flex-1 truncate rounded-md border border-zinc-800 bg-black/40 px-2 py-1.5 font-mono text-[11px] text-emerald-300">
-                      {twoFactor.secret}
-                    </code>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      onClick={() => void copySecret(twoFactor.secret)}
-                      className="shrink-0 border-zinc-700"
-                    >
-                      {copied ? <Check className="h-3.5 w-3.5" /> : <Copy className="h-3.5 w-3.5" />}
-                    </Button>
-                  </div>
-                </div>
-              </div>
-              {error && <p className="text-xs text-rose-300">{error}</p>}
-            </div>
-          ) : (
-            <p className="text-xs text-rose-300">{error ?? "Could not load 2FA details."}</p>
-          )}
-          <DialogFooter>
-            <Button type="button" variant="outline" onClick={() => setDialog(null)}>
-              Close
-            </Button>
-          </DialogFooter>
         </DialogContent>
       </Dialog>
 

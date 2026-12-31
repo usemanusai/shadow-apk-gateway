@@ -1,9 +1,11 @@
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
+import { authGuardDisabled, authRequired } from "@/lib/auth-mode";
 
 const AUTH_PAGES = ["/login"];
 const SESSION_COOKIE = "shadow_session";
 const SESSION_CACHE_TTL_MS = 5_000;
+const SESSION_CACHE_MAX = 1_000;
 
 type CacheEntry = { valid: boolean; expires: number };
 const sessionCache = new Map<string, CacheEntry>();
@@ -12,22 +14,58 @@ function gatewayBase(): string {
   return (process.env.GATEWAY_URL ?? "http://127.0.0.1:18473").replace(/\/+$/, "");
 }
 
+function cacheSession(token: string, entry: CacheEntry): void {
+  if (sessionCache.size >= SESSION_CACHE_MAX) {
+    const now = Date.now();
+    for (const [key, value] of sessionCache) {
+      if (value.expires <= now) sessionCache.delete(key);
+    }
+    while (sessionCache.size >= SESSION_CACHE_MAX) {
+      const oldest = sessionCache.keys().next().value;
+      if (oldest === undefined) break;
+      sessionCache.delete(oldest);
+    }
+  }
+  sessionCache.set(token, entry);
+}
+
 async function sessionIsValid(token: string): Promise<boolean> {
   const now = Date.now();
   const cached = sessionCache.get(token);
   if (cached && cached.expires > now) return cached.valid;
   try {
     const response = await fetch(`${gatewayBase()}/api/auth/session`, {
-      headers: { cookie: `${SESSION_COOKIE}=${token}` },
+      headers: {
+        cookie: `${SESSION_COOKIE}=${token}`,
+        authorization: `Bearer ${token}`,
+      },
       cache: "no-store",
     });
     if (!response.ok) {
-      sessionCache.set(token, { valid: false, expires: now + SESSION_CACHE_TTL_MS });
+      cacheSession(token, { valid: false, expires: now + SESSION_CACHE_TTL_MS });
       return false;
     }
     const payload = (await response.json()) as { authenticated?: boolean };
     const valid = payload.authenticated === true;
-    sessionCache.set(token, { valid, expires: now + SESSION_CACHE_TTL_MS });
+    cacheSession(token, { valid, expires: now + SESSION_CACHE_TTL_MS });
+    return valid;
+  } catch {
+    return false;
+  }
+}
+
+async function apiKeyIsValid(key: string): Promise<boolean> {
+  const cacheKey = `key:${key}`;
+  const now = Date.now();
+  const cached = sessionCache.get(cacheKey);
+  if (cached && cached.expires > now) return cached.valid;
+  try {
+    const response = await fetch(`${gatewayBase()}/api/auth/verify`, {
+      headers: { "x-api-key": key },
+      cache: "no-store",
+    });
+    const valid = response.ok;
+    cacheSession(cacheKey, { valid, expires: now + SESSION_CACHE_TTL_MS });
     return valid;
   } catch {
     return false;
@@ -35,10 +73,7 @@ async function sessionIsValid(token: string): Promise<boolean> {
 }
 
 export async function proxy(request: NextRequest) {
-  if (
-    process.env.SHADOW_AUTH_GUARD_DISABLED === "1" ||
-    process.env.GATEWAY_AUTH_REQUIRED !== "true"
-  ) {
+  if (authGuardDisabled() || !authRequired()) {
     return NextResponse.next();
   }
 
@@ -55,11 +90,18 @@ export async function proxy(request: NextRequest) {
     return NextResponse.next();
   }
 
-  const token = request.cookies.get(SESSION_COOKIE)?.value;
+  const cookieToken = request.cookies.get(SESSION_COOKIE)?.value;
+  const authHeader = request.headers.get("authorization") ?? "";
+  const bearerToken = authHeader.toLowerCase().startsWith("bearer ")
+    ? authHeader.slice(7).trim()
+    : "";
+  const apiKey = request.headers.get("x-api-key")?.trim() ?? "";
+  const token = cookieToken || bearerToken;
   const authenticated = token ? await sessionIsValid(token) : false;
+  const apiKeyValid = !authenticated && apiKey ? await apiKeyIsValid(apiKey) : false;
 
   if (pathname.startsWith("/api/")) {
-    if (!authenticated) {
+    if (!authenticated && !apiKeyValid) {
       return NextResponse.json(
         { error: "unauthorized", detail: "Admin login required. Sign in at /login." },
         { status: 401 },
